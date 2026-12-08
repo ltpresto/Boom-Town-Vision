@@ -137,7 +137,8 @@ different resolution.
 
 - Use good lighting, avoid glare, and keep the card distinct from the background.
 - Sleeves can create reflections or broken edges; the detector tries to bridge
-  small gaps in the outline. If it still struggles, tilt the light away from
+  small gaps in the outline, including when artwork forms an inner rectangle.
+  Keep the entire card in view. If it still struggles, tilt the light away from
   the sleeve and use a contrasting background.
 - If the wrong camera opens, press **K** to try another camera number. If the
   saved camera is unavailable at startup, the selector opens automatically.

@@ -1,3 +1,3 @@
 """Version shared by the application and its Windows installer."""
 
-VERSION = "1.1.3"
+VERSION = "1.1.4"

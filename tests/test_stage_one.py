@@ -32,6 +32,36 @@ class DetectionTests(unittest.TestCase):
         with patch("detection.cv2.Canny", return_value=edges):
             self.assertIsNone(detect_card(frame))
 
+    def test_prefers_repaired_outer_card_over_inner_artwork(self):
+        frame = np.zeros((600, 800, 3), dtype=np.uint8)
+        edges = np.zeros(frame.shape[:2], dtype=np.uint8)
+        cv2.rectangle(edges, (250, 80), (502, 432), 255, 1)
+        edges[80, 376] = 0
+        cv2.rectangle(edges, (275, 140), (475, 280), 255, 1)
+        with patch("detection.cv2.Canny", return_value=edges):
+            corners = detect_card(frame)
+        self.assertIsNotNone(corners)
+        x, y, width, height = cv2.boundingRect(corners.astype(np.int32))
+        self.assertLess(abs(x - 250), 3)
+        self.assertLess(abs(y - 80), 3)
+        self.assertLess(abs(width - 253), 3)
+        self.assertLess(abs(height - 353), 3)
+
+    def test_repaired_unrelated_outline_does_not_replace_card(self):
+        frame = np.zeros((600, 1000, 3), dtype=np.uint8)
+        edges = np.zeros(frame.shape[:2], dtype=np.uint8)
+        cv2.rectangle(edges, (50, 100), (240, 366), 255, 1)
+        cv2.rectangle(edges, (500, 60), (780, 452), 255, 1)
+        edges[60, 640] = 0
+        with patch("detection.cv2.Canny", return_value=edges):
+            corners = detect_card(frame)
+        self.assertIsNotNone(corners)
+        x, y, width, height = cv2.boundingRect(corners.astype(np.int32))
+        self.assertLess(abs(x - 50), 3)
+        self.assertLess(abs(y - 100), 3)
+        self.assertLess(abs(width - 191), 3)
+        self.assertLess(abs(height - 267), 3)
+
     def test_detects_and_flattens_card(self):
         frame = np.zeros((600, 800, 3), dtype=np.uint8)
         cv2.rectangle(frame, (250, 80), (502, 432), (255, 255, 255), -1)
