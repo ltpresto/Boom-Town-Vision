@@ -2,11 +2,12 @@ import unittest
 from unittest.mock import patch
 
 import cv2
+import imagehash
 import numpy as np
 
 import config
-from detection import detect_card, flatten_card
-from tracker import SteadyTracker
+from detection import detect_card, expanded_card_corners, flatten_card
+from tracker import BinderTracker, SteadyTracker
 
 
 class DetectionTests(unittest.TestCase):
@@ -87,6 +88,34 @@ class DetectionTests(unittest.TestCase):
         self.assertLess(abs(width - 120), 5)
         self.assertLess(abs(height - 168), 5)
 
+    def test_binder_targets_centered_card_not_largest_neighbor(self):
+        frame = np.zeros((600, 1000, 3), dtype=np.uint8)
+        edges = np.zeros(frame.shape[:2], dtype=np.uint8)
+        cv2.rectangle(edges, (10, 40), (290, 432), 255, 1)
+        cv2.rectangle(edges, (400, 150), (600, 430), 255, 1)
+        with patch("detection.cv2.Canny", return_value=edges):
+            normal = detect_card(frame)
+            binder = detect_card(frame, centered=True)
+        self.assertLess(cv2.boundingRect(normal.astype(np.int32))[0], 20)
+        self.assertLess(abs(cv2.boundingRect(binder.astype(np.int32))[0] - 400), 3)
+
+    def test_binder_does_not_select_off_center_card(self):
+        frame = np.zeros((600, 1000, 3), dtype=np.uint8)
+        edges = np.zeros(frame.shape[:2], dtype=np.uint8)
+        cv2.rectangle(edges, (10, 40), (290, 432), 255, 1)
+        with patch("detection.cv2.Canny", return_value=edges):
+            self.assertIsNone(detect_card(frame, centered=True))
+
+    def test_binder_wider_crop_requires_room_in_frame(self):
+        frame = np.zeros((600, 800, 3), dtype=np.uint8)
+        corners = np.float32([[250, 80], [502, 80], [502, 432], [250, 432]])
+        expanded = expanded_card_corners(frame, corners, config.BINDER_CROP_MARGIN)
+        self.assertIsNotNone(expanded)
+        self.assertLess(expanded[0, 0], corners[0, 0])
+        self.assertLess(expanded[0, 1], corners[0, 1])
+        self.assertIsNone(expanded_card_corners(frame, corners - [0, 80],
+                                               config.BINDER_CROP_MARGIN))
+
 
 class SteadyTrackerTests(unittest.TestCase):
     def test_one_capture_per_hold_and_rearms_after_removal(self):
@@ -112,6 +141,79 @@ class SteadyTrackerTests(unittest.TestCase):
         self.assertFalse(tracker.update(moved, shape, 0.8))
         self.assertFalse(tracker.update(moved, shape, 1.0))
         self.assertTrue(tracker.update(moved, shape, 2.0))
+
+
+class BinderTrackerTests(unittest.TestCase):
+    def setUp(self):
+        self.frame = np.zeros((600, 800, 3), dtype=np.uint8)
+        self.corners = np.array([[250, 80], [502, 80], [502, 432], [250, 432]],
+                                dtype=np.float32)
+        self.first = imagehash.hex_to_hash("0000000000000000")
+        self.second = imagehash.hex_to_hash("ffffffffffffffff")
+
+    def update(self, tracker, now, corners=True, allow_capture=True):
+        return tracker.update(self.corners if corners else None, self.frame.shape, now,
+                              self.frame, allow_capture=allow_capture)
+
+    def test_manual_scans_once_per_space_even_after_removal(self):
+        tracker = BinderTracker(automatic=False)
+        with patch("tracker._binder_art_hash", return_value=self.first):
+            self.assertFalse(self.update(tracker, 0))
+            self.assertFalse(self.update(tracker, 2))
+            tracker.arm()
+            self.assertFalse(self.update(tracker, 3))
+            self.assertTrue(self.update(tracker, 4))
+            self.assertFalse(self.update(tracker, 5))
+            self.assertFalse(self.update(tracker, 6, corners=False))
+            self.assertFalse(self.update(tracker, 7, corners=False))
+            self.assertFalse(self.update(tracker, 8))
+            self.assertFalse(self.update(tracker, 9))
+            tracker.arm()
+            self.assertFalse(self.update(tracker, 10))
+            self.assertTrue(self.update(tracker, 11))
+
+    def test_auto_requires_stable_changed_art_and_never_rescans_same_card(self):
+        tracker = BinderTracker(automatic=True)
+        with patch("tracker._binder_art_hash", return_value=self.first) as art_hash:
+            self.assertFalse(self.update(tracker, 0))
+            self.assertTrue(self.update(tracker, 1))
+            self.assertFalse(self.update(tracker, 2))
+            self.assertFalse(self.update(tracker, 3, corners=False))
+            self.assertFalse(self.update(tracker, 4, corners=False))
+            self.assertFalse(self.update(tracker, 5))
+            self.assertFalse(self.update(tracker, 6))
+            art_hash.return_value = self.second
+            self.assertFalse(self.update(tracker, 7))
+            self.assertFalse(self.update(tracker, 8, allow_capture=False))
+            self.assertTrue(self.update(tracker, 9))
+            self.assertFalse(self.update(tracker, 10))
+            tracker.arm()
+            self.assertFalse(self.update(tracker, 11))
+            self.assertTrue(self.update(tracker, 12))
+
+    def test_brief_visual_change_does_not_trigger_scan(self):
+        tracker = BinderTracker(automatic=True)
+        with patch("tracker._binder_art_hash", return_value=self.first) as art_hash:
+            self.assertFalse(self.update(tracker, 0))
+            self.assertTrue(self.update(tracker, 1))
+            art_hash.return_value = self.second
+            self.assertFalse(self.update(tracker, 2))
+            art_hash.return_value = self.first
+            self.assertFalse(self.update(tracker, 3))
+            self.assertFalse(self.update(tracker, 4))
+
+    def test_auto_compares_real_artwork_hashes_under_lighting_change(self):
+        rng = np.random.default_rng(42)
+        first = rng.integers(30, 190, self.frame.shape, dtype=np.uint8)
+        second = rng.integers(30, 190, self.frame.shape, dtype=np.uint8)
+        bright = cv2.convertScaleAbs(first, alpha=1.2, beta=10)
+        tracker = BinderTracker(automatic=True)
+        self.assertFalse(tracker.update(self.corners, first.shape, 0, first))
+        self.assertTrue(tracker.update(self.corners, first.shape, 1, first))
+        self.assertFalse(tracker.update(self.corners, bright.shape, 2, bright))
+        self.assertFalse(tracker.update(self.corners, bright.shape, 3, bright))
+        self.assertFalse(tracker.update(self.corners, second.shape, 4, second))
+        self.assertTrue(tracker.update(self.corners, second.shape, 5, second))
 
 
 if __name__ == "__main__":

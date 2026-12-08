@@ -92,11 +92,51 @@ class UpdaterTests(unittest.TestCase):
         path = Path("update.exe")
         with patch("sys.frozen", True, create=True), \
              patch("updater.latest_update", return_value=update), \
-             patch("updater.update_screen", side_effect=[None, ord("y"), None]), \
+             patch("updater.update_screen", side_effect=[None, ord("y"), None, None]), \
              patch("updater.download_update", return_value=path), \
              patch("updater.launch_update") as launch:
             self.assertTrue(updater.check_for_updates("test"))
         launch.assert_called_once_with(path)
+
+    def test_installer_is_started_unelevated_and_signals_approval(self):
+        process = MagicMock()
+
+        def start(args):
+            signal = Path(args[-1].split("=", 1)[1])
+            signal.write_bytes(b"approved")
+            return process
+
+        with patch("updater.subprocess.Popen", side_effect=start) as popen:
+            updater.launch_update(Path("update.exe"))
+        args = popen.call_args.args[0]
+        self.assertEqual(args[:4], ["update.exe", "/SILENT", "/NORESTART", "/CLOSEAPPLICATIONS"])
+        self.assertTrue(args[4].startswith("/BOOMTOWNUPDATE="))
+        self.assertFalse(Path(args[4].split("=", 1)[1]).exists())
+
+    def test_declined_approval_leaves_the_scanner_open(self):
+        process = MagicMock()
+        process.poll.return_value = 5
+        with patch("updater.subprocess.Popen", return_value=process):
+            with self.assertRaisesRegex(OSError, "approval was declined"):
+                updater.launch_update(Path("update.exe"))
+
+    def test_installer_approval_is_waited_for(self):
+        process = MagicMock()
+        process.poll.return_value = None
+        signal_path = None
+
+        def start(args):
+            nonlocal signal_path
+            signal_path = Path(args[-1].split("=", 1)[1])
+            return process
+
+        def approve(_):
+            signal_path.write_bytes(b"approved")
+
+        with patch("updater.subprocess.Popen", side_effect=start), \
+             patch("updater.cv2.waitKey", side_effect=approve) as wait:
+            updater.launch_update(Path("update.exe"))
+        wait.assert_called_once()
 
     def test_failed_install_keeps_scanner_open_and_reports_failure(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -104,7 +144,7 @@ class UpdaterTests(unittest.TestCase):
             path.write_bytes(b"installer")
             with patch("sys.frozen", True, create=True), \
                  patch("updater.latest_update", return_value={"version": "1.2.0"}), \
-                 patch("updater.update_screen", side_effect=[None, ord("y"), None, None]) as screen, \
+                 patch("updater.update_screen", side_effect=[None, ord("y"), None, None, None]) as screen, \
                  patch("updater.download_update", return_value=path), \
                  patch("updater.launch_update", side_effect=OSError("approval denied")):
                 self.assertFalse(updater.check_for_updates("test"))

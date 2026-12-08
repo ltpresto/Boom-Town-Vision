@@ -14,7 +14,7 @@ def order_corners(points):
     return np.roll(points, -np.argmin(points.sum(axis=1)), axis=0)
 
 
-def _find_card_corners(edges, minimum_area, enclosed_corners=None):
+def _find_card_corners(edges, minimum_area, enclosed_corners=None, target=None):
     contours, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
     for contour in sorted(contours, key=cv2.contourArea, reverse=True):
         area = cv2.contourArea(contour)
@@ -27,6 +27,8 @@ def _find_card_corners(edges, minimum_area, enclosed_corners=None):
         if len(polygon) != 4 or not cv2.isContourConvex(polygon):
             continue
         corners = order_corners(polygon)
+        if target is not None and cv2.pointPolygonTest(corners, target, False) < 0:
+            continue
         if enclosed_corners is not None and any(
             cv2.pointPolygonTest(corners, tuple(map(float, point)), False) < 0
             for point in enclosed_corners
@@ -43,20 +45,32 @@ def _find_card_corners(edges, minimum_area, enclosed_corners=None):
     return None
 
 
-def detect_card(frame):
-    """Return the largest plausible card quadrilateral, or None."""
+def detect_card(frame, centered=False):
+    """Return a plausible card quadrilateral, optionally requiring the frame center."""
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
     blurred = cv2.GaussianBlur(gray, (5, 5), 0)
     edges = cv2.Canny(blurred, config.CANNY_LOW, config.CANNY_HIGH)
     minimum_area = frame.shape[0] * frame.shape[1] * config.MIN_CARD_AREA_FRACTION
-    corners = _find_card_corners(edges, minimum_area)
+    target = (frame.shape[1] / 2, frame.shape[0] / 2) if centered else None
+    corners = _find_card_corners(edges, minimum_area, target=target)
     closed_edges = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, np.ones((3, 3), dtype=np.uint8))
-    closed_corners = _find_card_corners(closed_edges, minimum_area, corners)
+    closed_corners = _find_card_corners(closed_edges, minimum_area, corners, target)
     if corners is None:
         return closed_corners
     if closed_corners is not None and cv2.contourArea(closed_corners) > cv2.contourArea(corners):
         return closed_corners
     return corners
+
+
+def expanded_card_corners(frame, corners, margin):
+    corners = order_corners(corners)
+    center = corners.mean(axis=0)
+    expanded = center + (corners - center) * (1 + 2 * margin)
+    height, width = frame.shape[:2]
+    if (np.any(expanded[:, 0] < 0) or np.any(expanded[:, 0] >= width)
+            or np.any(expanded[:, 1] < 0) or np.any(expanded[:, 1] >= height)):
+        return None
+    return expanded
 
 
 def flatten_card(frame, corners):

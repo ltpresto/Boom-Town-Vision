@@ -21,8 +21,10 @@ The installer is not code-signed, so Windows may display a security warning.
 The updater is included beginning with version 1.1.0. Earlier versions need
 this installer once to add it. In the scanner, press **B** to check for a new
 release, then **Y** to download and install it, or **N** to cancel. The app
-closes when the installer starts; reopen it after installation. Windows may
-ask for administrator approval. Updates preserve your collection and captures.
+closes when the installer starts and reopens after a successful update. Windows
+may ask for administrator approval. The first update from a version that
+doesn't support automatic reopening must still be reopened manually. Updates
+preserve your collection and captures.
 The installer is checked against the GitHub release's SHA-256 digest; it is
 not digitally signed. Failed checks are shown on screen and in the terminal.
 
@@ -30,7 +32,8 @@ To publish a later update, increase `VERSION` in `app_version.py`, build the
 installer, and publish it as `BoomTownVision-Setup.exe` in a GitHub release
 tagged `v` followed by that version (for example `v1.2.0`). The app checks
 the latest public release only; a release must have GitHub's SHA-256 asset
-digest. Downloaded update installers are stored in the installed app's
+digest. Future installers must retain the update-approval and restart handling
+in `installer.iss`. Downloaded update installers are stored in the installed app's
 `data\updates` folder and replaced by the next update.
 
 Open **BOOM TOWN VISION** from the Start menu. On first launch, keep the terminal
@@ -126,6 +129,15 @@ logs scans to a local collection after an automatic or manual match.
   video, then press **Esc** to return. The setting is remembered and applies
   to the preview and card recognition for all cameras. Turn it off again if
   the video is already correct.
+- **T**: cycle between normal, binder manual, and binder automatic scanning.
+  The selected mode is remembered. In either binder mode, center one whole
+  card under the cross and keep it steady. In manual mode, press **Space**
+  for each card. In automatic mode, move to the next card and hold steady;
+  the scanner compares the artwork before rearming. Press **Space** to
+  rescan, including when two cards have the same or similar artwork. Finish
+  or skip any pending confirmation before scanning another card or changing
+  modes. If the title is unreadable, binder mode also tries a slightly wider
+  crop when it fits in the frame; matches from that fallback need confirmation.
 - **Q** or **Esc**: quit.
 
 The window displays the detection status; the terminal prints each saved file's
@@ -140,6 +152,10 @@ different resolution.
   small gaps in the outline, including when artwork forms an inner rectangle.
   Keep the entire card in view. If it still struggles, tilt the light away from
   the sleeve and use a contrasting background.
+- Binder automatic advance is a visual heuristic: similar artwork may require
+  **Space**, and reflections or movement may trigger a new scan of the same
+  card. Check matches and use **U** to undo an unwanted addition. Use binder
+  manual mode for more control.
 - If the wrong camera opens, press **K** to try another camera number. If the
   saved camera is unavailable at startup, the selector opens automatically.
   Camera numbers can change when devices are connected or disconnected; close

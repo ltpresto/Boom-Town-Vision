@@ -11,15 +11,18 @@ import cv2
 import numpy as np
 
 import config
-from camera import choose_camera, open_camera, saved_camera_index, saved_camera_mirrored
+from camera import (
+    SCAN_MODES, choose_camera, open_camera, save_scan_mode, saved_camera_index,
+    saved_camera_mirrored, saved_scan_mode,
+)
 from collection_menu import CollectionMenu, show_menu
 from confirmation import draw_candidates, load_previews
 from database import open_database
-from detection import detect_card, flatten_card
+from detection import detect_card, expanded_card_corners, flatten_card
 from magic_identifier import get_identifier, identify
 from printing_identifier import reference_details
 from scan_workflow import ScanWorkflow
-from tracker import SteadyTracker
+from tracker import BinderTracker, SteadyTracker
 from ui_text import draw_text, fit_text
 from updater import check_for_updates
 
@@ -36,14 +39,19 @@ def save_capture(image):
 WINDOW = "BOOM TOWN VISION - Card Scanner"
 
 
-def draw_frame(frame, corners, workflow, previews):
+def draw_frame(frame, corners, workflow, previews, scan_mode="normal"):
     width = 800
     height = max(1, round(frame.shape[0] * width / frame.shape[1]))
     display = cv2.resize(frame, (width, height))
     if corners is not None:
         scaled = corners * np.array([width / frame.shape[1], height / frame.shape[0]])
         cv2.polylines(display, [np.rint(scaled).astype(np.int32)], True, (0, 255, 0), 2)
-    status = fit_text(workflow.status, 22, width - 24)
+    if scan_mode != "normal":
+        cv2.drawMarker(display, (width // 2, height // 2), (255, 255, 255),
+                       cv2.MARKER_CROSS, 14, 1)
+    mode_label = {"normal": "Normal", "binder_manual": "Binder manual",
+                  "binder_auto": "Binder auto"}[scan_mode]
+    status = fit_text(f"{mode_label}: {workflow.status}", 22, width - 24)
     color = (0, 255, 0) if time.monotonic() < workflow.flash_until else (255, 255, 255)
     if workflow.pending:
         if workflow.browsing_printings:
@@ -53,10 +61,12 @@ def draw_frame(frame, corners, workflow, previews):
         else:
             controls = f"1-3/Enter: choose | S: skip | F: foil | U: undo | M: menu | Q: quit | {workflow.finish}"
     else:
-        controls = f"F: foil | U: undo | M: menu | K: camera | B: update | Q: quit | {workflow.finish}"
+        controls = f"T: mode | F: foil | U: undo | M: menu | K: camera | B: update | Q: quit | {workflow.finish}"
+        if scan_mode != "normal":
+            controls = f"Space: scan | {controls}"
     display = draw_text(display, [
         (status, (12, 5), 22, color, 2),
-        (controls, (12, 32), 19, (255, 255, 255), 2),
+        (fit_text(controls, 16, width - 24), (12, 32), 16, (255, 255, 255), 2),
     ])
     if workflow.pending:
         panel = draw_candidates(workflow.displayed_candidates, workflow.details, previews, width)
@@ -64,9 +74,9 @@ def draw_frame(frame, corners, workflow, previews):
     return display
 
 
-def load_candidate_previews(frame, corners, workflow):
+def load_candidate_previews(frame, corners, workflow, scan_mode="normal"):
     candidates = workflow.displayed_candidates
-    cv2.imshow(WINDOW, draw_frame(frame, corners, workflow, [[] for _ in candidates]))
+    cv2.imshow(WINDOW, draw_frame(frame, corners, workflow, [[] for _ in candidates], scan_mode))
     cv2.waitKey(1)
     return load_previews(candidates, workflow.details)
 
@@ -78,7 +88,11 @@ def run():
         workflow = ScanWorkflow(connection)
         menu = CollectionMenu(connection)
         camera = None
-        tracker = SteadyTracker()
+        scan_mode = saved_scan_mode(connection)
+        tracker = (SteadyTracker() if scan_mode == "normal" else
+                   BinderTracker(automatic=scan_mode == "binder_auto"))
+        if scan_mode == "binder_manual":
+            workflow.status = "Center a card and press Space"
         corners = None
         previews = []
         last_processed = float("-inf")
@@ -102,26 +116,41 @@ def run():
                 now = time.monotonic()
                 if now - last_processed >= 1 / config.PROCESS_FPS:
                     last_processed = now
-                    corners = detect_card(frame)
-                    if workflow.pending:
-                        was_captured = tracker.captured
+                    corners = (detect_card(frame) if scan_mode == "normal" else
+                               detect_card(frame, centered=True))
+                    was_captured = tracker.captured
+                    if scan_mode != "normal":
+                        triggered = tracker.update(
+                            corners, frame.shape, now, frame, allow_capture=not workflow.pending
+                        )
+                    elif workflow.pending:
+                        triggered = False
                         if corners is None or tracker.captured:
                             tracker.update(corners, frame.shape, now)
-                        if was_captured and not tracker.captured:
-                            workflow.release_hold()
                     else:
-                        was_captured = tracker.captured
                         triggered = tracker.update(corners, frame.shape, now)
+                    if was_captured and not tracker.captured:
+                        workflow.release_hold()
+                        if not workflow.pending:
+                            workflow.status = "Show a card to the camera"
+                    if not workflow.pending:
                         if triggered:
                             workflow.start_hold()
                             crop = flatten_card(frame, corners)
                             path = save_capture(crop)
                             print(f"Saved: {path}", flush=True)
                             workflow.status = "Reading card... please wait"
-                            cv2.imshow(WINDOW, draw_frame(frame, corners, workflow, []))
+                            cv2.imshow(WINDOW, draw_frame(frame, corners, workflow, [], scan_mode))
                             if cv2.waitKey(1) & 0xFF in (ord("q"), ord("Q"), 27):
                                 break
-                            matches = identify(crop)
+                            if scan_mode == "normal":
+                                matches = identify(crop)
+                            else:
+                                expanded = expanded_card_corners(
+                                    frame, corners, config.BINDER_CROP_MARGIN
+                                )
+                                alternate = flatten_card(frame, expanded) if expanded is not None else None
+                                matches = identify(crop, alternate_card_image=alternate)
                             details = reference_details(
                                 config.DATABASE_PATH, [card_id for card_id, _ in matches[:3]]
                             )
@@ -134,23 +163,46 @@ def run():
                                     flush=True,
                                 )
                             workflow.process(matches, details)
+                            if not matches and scan_mode != "normal":
+                                workflow.status = "No match - adjust and press Space to retry"
                             if workflow.pending:
-                                previews = load_candidate_previews(frame, corners, workflow)
-                        elif not tracker.captured:
-                            if was_captured:
-                                workflow.release_hold()
-                                workflow.status = "Show a card to the camera"
+                                previews = load_candidate_previews(frame, corners, workflow, scan_mode)
 
-                cv2.imshow(WINDOW, draw_frame(frame, corners, workflow, previews))
+                cv2.imshow(WINDOW, draw_frame(frame, corners, workflow, previews, scan_mode))
                 key = cv2.waitKey(1) & 0xFF
                 hold_present = tracker.captured and corners is not None
                 if key == 27 and workflow.browsing_printings:
                     workflow.show_top_candidates()
-                    previews = load_candidate_previews(frame, corners, workflow)
+                    previews = load_candidate_previews(frame, corners, workflow, scan_mode)
                     continue
                 if key in (ord("q"), ord("Q"), 27):
                     break
-                if key in (ord("b"), ord("B")):
+                if key in (ord("t"), ord("T")):
+                    if workflow.pending:
+                        workflow.status = "Choose or skip the current match before changing mode"
+                        continue
+                    was_captured = tracker.captured
+                    scan_mode = SCAN_MODES[(SCAN_MODES.index(scan_mode) + 1) % len(SCAN_MODES)]
+                    save_scan_mode(connection, scan_mode)
+                    tracker = (SteadyTracker() if scan_mode == "normal" else
+                               BinderTracker(automatic=scan_mode == "binder_auto",
+                                             armed=not was_captured))
+                    tracker.captured = was_captured
+                    workflow.release_hold()
+                    workflow.status = ("Center a card and press Space" if scan_mode == "binder_manual"
+                                       or (scan_mode == "binder_auto" and was_captured)
+                                       else "Show a card to the camera")
+                    corners = None
+                    last_processed = float("-inf")
+                elif key == 32 and scan_mode != "normal":
+                    if workflow.pending:
+                        workflow.status = "Choose or skip the current match before scanning"
+                        continue
+                    if tracker.captured:
+                        workflow.release_hold()
+                    tracker.arm()
+                    workflow.status = "Center the card and hold steady"
+                elif key in (ord("b"), ord("B")):
                     if workflow.pending:
                         workflow.status = "Choose or skip the current match before updating"
                         continue
@@ -167,7 +219,9 @@ def run():
                     if camera is None:
                         break
                     camera_mirrored = saved_camera_mirrored(connection)
-                    tracker = SteadyTracker()
+                    tracker = (SteadyTracker() if scan_mode == "normal" else
+                               BinderTracker(automatic=scan_mode == "binder_auto",
+                                             armed=not was_captured))
                     tracker.captured = was_captured
                     workflow.release_hold()
                     workflow.status = f"Camera {camera_index} selected - show a card"
@@ -191,13 +245,13 @@ def run():
                 elif workflow.pending and key == ord("4"):
                     if workflow.browsing_printings:
                         workflow.show_top_candidates()
-                        previews = load_candidate_previews(frame, corners, workflow)
+                        previews = load_candidate_previews(frame, corners, workflow, scan_mode)
                     elif workflow.show_printings():
-                        previews = load_candidate_previews(frame, corners, workflow)
+                        previews = load_candidate_previews(frame, corners, workflow, scan_mode)
                 elif workflow.browsing_printings and key in (ord("p"), ord("P"), ord("n"), ord("N")):
                     delta = -1 if key in (ord("p"), ord("P")) else 1
                     if workflow.move_printings(delta):
-                        previews = load_candidate_previews(frame, corners, workflow)
+                        previews = load_candidate_previews(frame, corners, workflow, scan_mode)
                 elif workflow.pending and key in (ord("1"), ord("2"), ord("3"), 13):
                     workflow.select(0 if key == 13 else key - ord("1"), hold_present)
                     if not workflow.pending:

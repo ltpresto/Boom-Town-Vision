@@ -53,6 +53,31 @@ def saved_camera_mirrored(connection):
     return row[0] == "1"
 
 
+SCAN_MODES = ("normal", "binder_manual", "binder_auto")
+
+
+def saved_scan_mode(connection):
+    row = connection.execute(
+        "SELECT value FROM app_settings WHERE key = 'scan_mode'"
+    ).fetchone()
+    if row is None:
+        return "normal"
+    if row[0] not in SCAN_MODES:
+        raise ValueError(f"Invalid saved scan mode: {row[0]}")
+    return row[0]
+
+
+def save_scan_mode(connection, mode):
+    if mode not in SCAN_MODES:
+        raise ValueError(f"Invalid scan mode: {mode}")
+    with connection:
+        connection.execute(
+            "INSERT INTO app_settings (key, value) VALUES ('scan_mode', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (mode,),
+        )
+
+
 def choose_camera(connection, window, current_index, current_camera=None, error=None):
     if current_camera is not None:
         current_camera.release()

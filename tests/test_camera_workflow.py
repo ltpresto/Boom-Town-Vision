@@ -1,11 +1,13 @@
 import tempfile
 import unittest
 import sqlite3
+from itertools import count
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import numpy as np
+import imagehash
 
 import camera as camera_module
 import main
@@ -14,6 +16,118 @@ from printing_identifier import reference_details_from_connection
 
 
 class CameraWorkflowTests(unittest.TestCase):
+    def test_scanner_cycles_and_remembers_binder_modes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "collection.db"
+            device = MagicMock()
+            frame = np.zeros((100, 100, 3), dtype=np.uint8)
+            device.read.return_value = (True, frame)
+            with patch.object(main, "get_identifier"), \
+                 patch.object(main, "open_database", side_effect=lambda: open_database(path)), \
+                 patch.object(main, "open_camera", return_value=device), \
+                 patch.object(main, "detect_card", return_value=None) as detect, \
+                 patch.object(main, "draw_frame", return_value=frame), \
+                 patch.object(main.config, "PROCESS_FPS", 1000000000), \
+                 patch.object(main.cv2, "imshow"), \
+                 patch.object(main.cv2, "waitKey", side_effect=[ord("t"), ord("t"), ord("q")]), \
+                 patch.object(main.cv2, "getWindowProperty", return_value=1), \
+                 patch.object(main.cv2, "destroyAllWindows"):
+                main.run()
+            with closing(open_database(path)) as connection:
+                self.assertEqual(camera_module.saved_scan_mode(connection), "binder_auto")
+            self.assertEqual(detect.call_args_list[0].kwargs, {})
+            self.assertEqual(detect.call_args_list[1].kwargs, {"centered": True})
+
+    def test_binder_auto_scans_two_steady_cards_without_rescanning(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "collection.db"
+            with closing(open_database(path)) as connection:
+                camera_module.save_scan_mode(connection, "binder_auto")
+                with connection:
+                    for card_id in ("one", "two"):
+                        connection.execute(
+                            "INSERT INTO reference_cards (scryfall_id, name, set_code, set_name, "
+                            "collector_number, lang, finishes, frame_effects, promo, layout, "
+                            "image_uris, card_faces) VALUES (?, ?, 'tst', 'Test', '1', 'en', "
+                            "'[]', '[]', 0, 'normal', '{}', '[]')", (card_id, card_id),
+                        )
+            frame = np.zeros((100, 100, 3), dtype=np.uint8)
+            corners = np.array([[10, 10], [80, 10], [80, 90], [10, 90]], dtype=np.float32)
+            device = MagicMock()
+            device.read.return_value = (True, frame)
+            details = {
+                card_id: {"name": card_id, "set_code": "tst", "set_name": "Test",
+                          "collector_number": "1", "normal_urls": []}
+                for card_id in ("one", "two")
+            }
+            first = imagehash.hex_to_hash("0000000000000000")
+            second = imagehash.hex_to_hash("ffffffffffffffff")
+            clock = count(step=2)
+            with patch.object(main, "get_identifier"), \
+                 patch.object(main, "open_database", side_effect=lambda: open_database(path)), \
+                 patch.object(main, "open_camera", return_value=device), \
+                 patch.object(main, "detect_card", return_value=corners), \
+                 patch("tracker._binder_art_hash", side_effect=[first, first, second, second, second]), \
+                 patch.object(main, "flatten_card", return_value=frame), \
+                 patch.object(main, "save_capture", return_value=Path("capture.png")), \
+                 patch.object(main, "identify", side_effect=[[("one", 0.99)], [("two", 0.99)]]) as identify, \
+                 patch.object(main, "reference_details", return_value=details), \
+                 patch.object(main, "draw_frame", return_value=frame), \
+                 patch.object(main.time, "monotonic", side_effect=lambda: next(clock)), \
+                 patch.object(main.cv2, "imshow"), \
+                 patch.object(main.cv2, "waitKey", side_effect=[255, 255, 255, 255, 255, 255, ord("q")]), \
+                 patch.object(main.cv2, "getWindowProperty", return_value=1), \
+                 patch.object(main.cv2, "destroyAllWindows"):
+                main.run()
+            with closing(open_database(path)) as connection:
+                self.assertEqual(
+                    connection.execute("SELECT scryfall_id, quantity FROM collection ORDER BY scryfall_id").fetchall(),
+                    [("one", 1), ("two", 1)],
+                )
+            self.assertEqual(identify.call_count, 2)
+
+    def test_binder_manual_waits_for_space_for_each_identical_card(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "collection.db"
+            with closing(open_database(path)) as connection:
+                camera_module.save_scan_mode(connection, "binder_manual")
+                with connection:
+                    connection.execute(
+                        "INSERT INTO reference_cards (scryfall_id, name, set_code, set_name, "
+                        "collector_number, lang, finishes, frame_effects, promo, layout, "
+                        "image_uris, card_faces) VALUES ('one', 'One', 'tst', 'Test', '1', "
+                        "'en', '[]', '[]', 0, 'normal', '{}', '[]')"
+                    )
+            frame = np.zeros((100, 100, 3), dtype=np.uint8)
+            corners = np.array([[10, 10], [80, 10], [80, 90], [10, 90]], dtype=np.float32)
+            device = MagicMock()
+            device.read.return_value = (True, frame)
+            details = {"one": {"name": "One", "set_code": "tst", "set_name": "Test",
+                               "collector_number": "1", "normal_urls": []}}
+            clock = count(step=2)
+            with patch.object(main, "get_identifier"), \
+                 patch.object(main, "open_database", side_effect=lambda: open_database(path)), \
+                 patch.object(main, "open_camera", return_value=device), \
+                 patch.object(main, "detect_card", return_value=corners), \
+                 patch("tracker._binder_art_hash", return_value=imagehash.hex_to_hash("0000000000000000")), \
+                 patch.object(main, "flatten_card", return_value=frame), \
+                 patch.object(main, "save_capture", return_value=Path("capture.png")), \
+                 patch.object(main, "identify", return_value=[("one", 0.99)]) as identify, \
+                 patch.object(main, "reference_details", return_value=details), \
+                 patch.object(main, "draw_frame", return_value=frame), \
+                 patch.object(main.time, "monotonic", side_effect=lambda: next(clock)), \
+                 patch.object(main.cv2, "imshow"), \
+                 patch.object(main.cv2, "waitKey", side_effect=[32, 255, 255, 255, 255, 32, 255, 255, ord("q")]), \
+                 patch.object(main.cv2, "getWindowProperty", return_value=1), \
+                 patch.object(main.cv2, "destroyAllWindows"):
+                main.run()
+            with closing(open_database(path)) as connection:
+                self.assertEqual(
+                    connection.execute("SELECT scryfall_id, quantity FROM collection").fetchall(),
+                    [("one", 2)],
+                )
+            self.assertEqual(identify.call_count, 2)
+
     def test_scanner_selects_printing_from_second_page(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "collection.db"

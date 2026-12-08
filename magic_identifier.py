@@ -221,8 +221,15 @@ class MagicIdentifier:
         print("Title unreadable; suggesting a name found in the rules text. Confirm carefully.", flush=True)
         return [(printing_id, 0.70) for printing_id in self.names[agreed[0]]]
 
-    def identify(self, card_image):
+    def identify(self, card_image, alternate_card_image=None):
         matches = self.identify_names(card_image)
+        if not matches and alternate_card_image is not None:
+            matches = self.identify_names(alternate_card_image)
+            if matches:
+                print("Title read using a wider binder crop; confirm carefully.", flush=True)
+                matches = [(card_id, score * config.BINDER_TITLE_SCORE_FACTOR)
+                           for card_id, score in matches]
+                card_image = alternate_card_image
         if not matches:
             matches = self.identify_from_rules(card_image)
         return rank_printings(card_image, matches, self.database_path)
@@ -248,5 +255,5 @@ def get_identifier():
     return _identifier
 
 
-def identify(card_image):
-    return get_identifier().identify(card_image)
+def identify(card_image, alternate_card_image=None):
+    return get_identifier().identify(card_image, alternate_card_image)

@@ -1,9 +1,9 @@
 """Check for and install official Windows releases."""
 
-import ctypes
 import hashlib
 import os
 import re
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -116,11 +116,23 @@ def download_update(update, directory):
 def launch_update(path):
     if os.name != "nt":
         raise RuntimeError("The updater only supports Windows.")
-    result = ctypes.windll.shell32.ShellExecuteW(
-        None, "runas", str(path), "/SILENT /NORESTART /CLOSEAPPLICATIONS", None, 1
-    )
-    if result <= 32:
-        raise OSError(f"Could not start the update installer (Windows error {result}).")
+    with tempfile.TemporaryDirectory(prefix="BoomTownVision-update-") as directory:
+        signal = Path(directory) / "approved"
+        process = subprocess.Popen([
+            str(path), "/SILENT", "/NORESTART", "/CLOSEAPPLICATIONS",
+            f"/BOOMTOWNUPDATE={signal}",
+        ])
+        while True:
+            if signal.is_file() and signal.read_bytes() == b"approved":
+                return
+            result = process.poll()
+            if result is not None:
+                if signal.is_file() and signal.read_bytes() == b"approved":
+                    return
+                raise OSError(
+                    f"Update installer did not start or approval was declined (exit code {result})."
+                )
+            cv2.waitKey(100)
 
 
 def update_screen(window, lines, wait=False):
@@ -158,7 +170,8 @@ def check_for_updates(window):
             window,
             [f"Version {update['version']} is available (installed: {VERSION}).",
              "Y: download and update | N/Esc: cancel",
-             "The app will close. Windows may ask for administrator approval.",
+             "The app will close and reopen after the update.",
+             "Windows may ask for administrator approval.",
              "Your collection and captures will not be deleted."],
             wait=True,
         )
@@ -167,6 +180,7 @@ def check_for_updates(window):
         update_screen(window, ["Downloading update; please wait..."])
         path = download_update(update, config.DATA_DIR / "updates")
         try:
+            update_screen(window, ["Starting the update; approve Windows' prompt if shown."])
             launch_update(path)
         except OSError:
             path.unlink(missing_ok=True)

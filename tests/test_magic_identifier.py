@@ -137,6 +137,23 @@ class MagicIdentifierTests(unittest.TestCase):
             self.assertEqual(self.identifier.identify(self.image), [("other", 1.0)])
         rules.assert_not_called()
 
+    def test_binder_wider_crop_recovers_title_without_auto_logging(self):
+        alternate = np.ones_like(self.image)
+        with patch.object(self.identifier, "identify_names",
+                          side_effect=[[], [("murder-1", 1.0)]]), \
+             patch("printing_identifier.read_collector_text", return_value=["TST 1"]):
+            matches = self.identifier.identify(self.image, alternate)
+        self.assertEqual(matches[0][0], "murder-1")
+        self.assertLess(matches[0][1], config.AUTO_LOG_CONFIDENCE)
+
+    def test_binder_wider_crop_does_not_override_original_title(self):
+        alternate = np.ones_like(self.image)
+        with patch.object(self.identifier, "identify_names",
+                          return_value=[("other", 1.0)]) as identify_names, \
+             patch("magic_identifier.rank_printings", side_effect=lambda image, matches, path: matches):
+            self.assertEqual(self.identifier.identify(self.image, alternate), [("other", 1.0)])
+        identify_names.assert_called_once()
+
     def test_rules_fallback_does_not_auto_log_even_with_collector_match(self):
         readings = ["Murder deals damage."] * 2
         with patch.object(self.identifier, "identify_names", return_value=[]), \
