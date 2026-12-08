@@ -32,7 +32,7 @@ def save_capture(image):
     return path
 
 
-WINDOW = "BOOM TOWN CARDS - Card Scanner"
+WINDOW = "BOOM TOWN VISION - Card Scanner"
 
 
 def draw_frame(frame, corners, workflow, previews):

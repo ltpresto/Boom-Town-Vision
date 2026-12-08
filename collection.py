@@ -50,10 +50,10 @@ def export_csv(rows, path):
         writer.writerows(rows)
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--export", metavar="PATH", help="Export the collection to a CSV file")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         if not config.DATABASE_PATH.is_file():
             raise RuntimeError("Database not found. Run scryfall_import.py first.")

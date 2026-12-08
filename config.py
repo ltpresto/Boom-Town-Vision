@@ -1,13 +1,18 @@
 """Settings for the scanner and reference data."""
 
 import os
+import sys
 from pathlib import Path
 
 CAMERA_INDEX = 0
 CAMERA_WIDTH = 1920
 CAMERA_HEIGHT = 1080
 PROCESS_FPS = 5.0
-CAPTURE_DIR = Path(__file__).resolve().parent / "captures"
+if getattr(sys, "frozen", False):
+    APP_DATA_DIR = Path(os.environ["LOCALAPPDATA"]) / "BOOM TOWN CARDS"
+else:
+    APP_DATA_DIR = Path(__file__).resolve().parent
+CAPTURE_DIR = APP_DATA_DIR / "captures"
 
 CARD_WIDTH = 630
 CARD_HEIGHT = 880
@@ -22,13 +27,13 @@ STEADY_SECONDS = 1.0
 MAX_MOVEMENT_FRACTION = 0.025
 REMOVAL_SECONDS = 0.6
 
-DATA_DIR = Path(__file__).resolve().parent / "data"
+DATA_DIR = APP_DATA_DIR / "data"
 DATABASE_PATH = DATA_DIR / "collection.sqlite3"
 SCRYFALL_CACHE_PATH = DATA_DIR / "scryfall-default-cards.jsonl.gz"
 SCRYFALL_MAX_AGE_DAYS = 30
 SCRYFALL_BULK_DATA_URL = "https://api.scryfall.com/bulk-data"
 SCRYFALL_REQUEST_DELAY_SECONDS = 0.1
-SCRYFALL_USER_AGENT = "BoomTownCards/0.1 (https://github.com/ltpresto/Boom-Town-Vision)"
+SCRYFALL_USER_AGENT = "BoomTownVision/0.1 (https://github.com/ltpresto/Boom-Town-Vision)"
 IMPORT_BATCH_SIZE = 1000
 
 # Normalized (left, top, right, bottom) coordinates in the flattened card.

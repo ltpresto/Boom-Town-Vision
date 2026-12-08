@@ -1,4 +1,58 @@
-# BOOM TOWN CARDS scanner
+# BOOM TOWN VISION scanner
+
+## Windows installer
+
+1. On 64-bit Windows, open the
+   [latest GitHub release](https://github.com/ltpresto/Boom-Town-Vision/releases/latest)
+   and download `BoomTownVision-Setup.exe` under **Assets**. This private
+   repository and its releases are accessible only to people with access.
+2. Double-click the downloaded installer and follow the prompts. Administrator
+   permission is required. The installer uses an existing standard Tesseract
+   installation if available; otherwise it runs the bundled official Tesseract
+   installer with English data. Python is not required on the target computer.
+
+The installer is not code-signed, so Windows may display a security warning.
+
+Open **BOOM TOWN VISION** from the Start menu. On first launch, keep the terminal
+window open while the app downloads and imports the Scryfall database. This
+requires an internet connection and can take several minutes and substantial
+disk space. If setup fails, fix the reported error and launch the app again.
+Uncached card images also require internet access.
+
+The installed app stores its collection and captures in
+`%LOCALAPPDATA%\BOOM TOWN CARDS` (the original folder name is retained so a
+rename does not move or reset an existing collection). A fresh installation
+starts with an empty collection and does not modify or copy the source project's
+existing data. Uninstalling the app
+does not delete this data or uninstall Tesseract. Back up the data folder
+separately; it is not included in the installer or Git.
+
+To export the installed collection or refresh its references from PowerShell:
+
+```powershell
+& "$env:ProgramFiles\BOOM TOWN VISION\BoomTownVision.exe" --export "$env:USERPROFILE\Desktop\boom-town-collection.csv"
+& "$env:ProgramFiles\BOOM TOWN VISION\BoomTownVision.exe" --refresh
+```
+
+These commands assume the default install location; an upgrade may retain its
+previous install folder. Export requires a new filename. The settings described
+below are editable when running from source;
+changes require rebuilding the installer to apply to the installed app.
+
+### Build the installer
+
+On 64-bit Windows, install [Inno Setup 6](https://jrsoftware.org/isinfo.php),
+set up the Python virtual environment as described below, and run:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
+.\.venv\Scripts\python.exe build_installer.py
+```
+
+The build downloads and verifies the official Tesseract installer. The generated
+installer is in `installer-output` and is distributed as a GitHub release asset,
+not committed to Git. Third-party dependency notices are included in the
+installed application.
 
 ## Step 1: camera and card detection
 
@@ -6,7 +60,7 @@ The camera detects a card-shaped outline and saves a flattened PNG after the
 card is held steady. It identifies printings using the reference database and
 logs scans to a local collection after an automatic or manual match.
 
-### Setup on Windows
+### Setup from source on Windows
 
 1. Install Python 3.11 or newer from [python.org](https://www.python.org/downloads/).
    During installation, select **Add Python to PATH**.

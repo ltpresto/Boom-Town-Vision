@@ -3,3 +3,8 @@ __pycache__/
 *.py[cod]
 captures/
 data/
+build/
+dist/
+installer-output/
+BoomTownCards.spec
+BoomTownVision.spec

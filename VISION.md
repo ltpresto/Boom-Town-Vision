@@ -1,4 +1,4 @@
-# BOOM TOWN CARDS - Project Vision
+# BOOM TOWN VISION - Project Vision
 
 ## Vision
 

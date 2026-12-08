@@ -147,10 +147,10 @@ def download_to_temporary_file(cache_path):
             raise
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--refresh", action="store_true", help="Download a fresh bulk file")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     cache = config.SCRYFALL_CACHE_PATH
     temporary = None
     try:
