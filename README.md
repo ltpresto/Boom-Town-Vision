@@ -1,5 +1,9 @@
 # BOOM TOWN VISION scanner
 
+
+# [⬇ Download BOOM TOWN VISION for Windows](https://github.com/ltpresto/Boom-Town-Vision/releases/latest)
+
+Open the link, then download **BoomTownVision-Setup.exe** under Assets.
 ## Windows installer
 
 1. On 64-bit Windows, open the
