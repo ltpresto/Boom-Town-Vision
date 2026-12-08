@@ -4,7 +4,7 @@
 [Setup]
 AppId={{1F243C19-F09B-40E9-AE36-DA5B225BAAC7}
 AppName={#AppName}
-AppVersion=1.0
+AppVersion={#AppVersion}
 DefaultDirName={autopf}\BOOM TOWN VISION
 DefaultGroupName={#AppName}
 ArchitecturesAllowed=x64compatible

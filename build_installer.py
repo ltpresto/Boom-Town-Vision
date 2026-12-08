@@ -11,6 +11,8 @@ from pathlib import Path
 
 import requests
 
+from app_version import VERSION
+
 
 ROOT = Path(__file__).resolve().parent
 TESSERACT_URL = (
@@ -90,7 +92,7 @@ def main():
         cwd=ROOT, check=True,
     )
     copy_dependency_notices()
-    subprocess.run([str(iscc), "installer.iss"], cwd=ROOT, check=True)
+    subprocess.run([str(iscc), f"/DAppVersion={VERSION}", "installer.iss"], cwd=ROOT, check=True)
     print(f"Installer created: {ROOT / 'installer-output' / 'BoomTownVision-Setup.exe'}")
 
 

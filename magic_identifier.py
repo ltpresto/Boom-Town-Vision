@@ -73,6 +73,26 @@ def read_titles(card_image, region_coordinates=None):
         raise RuntimeError(f"Tesseract executable could not be started: {error}") from error
 
 
+def read_rules(card_image):
+    height, width = card_image.shape[:2]
+    left, top, right, bottom = config.RULES_OCR_REGION
+    crop = card_image[int(top * height):int(bottom * height),
+                      int(left * width):int(right * width)]
+    if crop.size == 0:
+        raise ValueError("The configured rules text region is empty.")
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    sharpened = cv2.addWeighted(gray, 3.0, cv2.GaussianBlur(gray, (0, 0), 2.0), -2.0, 0)
+    contrast = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8)).apply(gray)
+    pytesseract.pytesseract.tesseract_cmd = tesseract_path()
+    try:
+        return [
+            pytesseract.image_to_string(image, lang="eng", config="--psm 6").strip()
+            for image in (sharpened, contrast)
+        ]
+    except (pytesseract.TesseractError, pytesseract.TesseractNotFoundError) as error:
+        raise RuntimeError(f"Rules text OCR failed: {error}") from error
+
+
 class MagicIdentifier:
     def __init__(self, database_path):
         if not Path(database_path).is_file():
@@ -164,8 +184,36 @@ class MagicIdentifier:
         results = split_matches or single_title_matches
         return sorted(results.items(), key=lambda item: (-item[1], item[0]))
 
+    def identify_from_rules(self, card_image):
+        readings = read_rules(card_image)
+        verbs = {
+            "deal", "deals", "enters", "gets", "gains", "has", "is", "attacks",
+            "becomes", "leaves", "dies", "can", "may", "must",
+        }
+        found = {}
+        for reading in readings:
+            words = normalize_name(reading).split()
+            aliases = set()
+            for end in range(1, len(words)):
+                if words[end] not in verbs:
+                    continue
+                for start in range(max(0, end - 12), end):
+                    alias = " ".join(words[start:end])
+                    if len(alias.replace(" ", "")) >= 5 and alias in self.names:
+                        aliases.add(alias)
+            for alias in aliases:
+                found[alias] = found.get(alias, 0) + 1
+        agreed = [alias for alias, count in found.items() if count >= 2]
+        if len(agreed) != 1:
+            return []
+        print("Title unreadable; suggesting a name found in the rules text. Confirm carefully.", flush=True)
+        return [(printing_id, 0.70) for printing_id in self.names[agreed[0]]]
+
     def identify(self, card_image):
-        return rank_printings(card_image, self.identify_names(card_image), self.database_path)
+        matches = self.identify_names(card_image)
+        if not matches:
+            matches = self.identify_from_rules(card_image)
+        return rank_printings(card_image, matches, self.database_path)
 
     def summarize(self, matches, limit=3):
         """Group printings by card name for display; no printing is selected."""

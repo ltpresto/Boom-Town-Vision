@@ -1,15 +1,185 @@
 import tempfile
 import unittest
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import numpy as np
 
+import camera as camera_module
 import main
 from database import open_database
 
 
 class CameraWorkflowTests(unittest.TestCase):
+    def test_scanner_closes_camera_when_update_starts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "collection.db"
+            device = MagicMock()
+            frame = np.zeros((100, 100, 3), dtype=np.uint8)
+            device.read.return_value = (True, frame)
+            with patch.object(main, "get_identifier"), \
+                 patch.object(main, "open_database", side_effect=lambda: open_database(path)), \
+                 patch.object(main, "open_camera", return_value=device), \
+                 patch.object(main, "check_for_updates", return_value=True) as update, \
+                 patch.object(main, "detect_card", return_value=None), \
+                 patch.object(main, "draw_frame", return_value=frame), \
+                 patch.object(main.cv2, "imshow"), \
+                 patch.object(main.cv2, "waitKey", return_value=ord("b")), \
+                 patch.object(main.cv2, "destroyAllWindows"):
+                main.run()
+            update.assert_called_once_with(main.WINDOW)
+            device.release.assert_called_once()
+
+    def test_flip_setting_applies_to_detection_preview_and_next_launch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "collection.db"
+            frame = np.zeros((4, 6, 3), dtype=np.uint8)
+            frame[:, 0] = (10, 20, 30)
+            flipped = frame[:, ::-1]
+            original, reopened = MagicMock(), MagicMock()
+            original.read.return_value = (True, frame.copy())
+            reopened.read.return_value = (True, frame.copy())
+            with patch.object(main, "get_identifier"), \
+                 patch.object(main, "open_database", side_effect=lambda: open_database(path)), \
+                 patch.object(main, "open_camera", return_value=original), \
+                 patch.object(camera_module, "open_camera", return_value=reopened), \
+                 patch.object(main, "detect_card", return_value=None) as detect, \
+                 patch.object(main, "draw_frame", side_effect=lambda image, *args: image) as draw, \
+                 patch.object(main.config, "PROCESS_FPS", 1000000000), \
+                 patch.object(main.cv2, "imshow"), \
+                 patch.object(main.cv2, "waitKey", side_effect=[ord("k"), ord("x"), 27, ord("q")]), \
+                 patch.object(main.cv2, "getWindowProperty", return_value=1), \
+                 patch.object(main.cv2, "destroyAllWindows"):
+                main.run()
+            self.assertEqual(detect.call_count, 2)
+            np.testing.assert_array_equal(detect.call_args_list[0].args[0], frame)
+            np.testing.assert_array_equal(detect.call_args_list[1].args[0], flipped)
+            np.testing.assert_array_equal(draw.call_args_list[1].args[0], flipped)
+            with patch.object(main, "get_identifier"), \
+                 patch.object(main, "open_database", side_effect=lambda: open_database(path)), \
+                 patch.object(main, "open_camera", return_value=reopened), \
+                 patch.object(main, "detect_card", return_value=None) as detect, \
+                 patch.object(main, "draw_frame", side_effect=lambda image, *args: image), \
+                 patch.object(main.cv2, "imshow"), \
+                 patch.object(main.cv2, "waitKey", return_value=ord("q")), \
+                 patch.object(main.cv2, "getWindowProperty", return_value=1), \
+                 patch.object(main.cv2, "destroyAllWindows"):
+                main.run()
+            np.testing.assert_array_equal(detect.call_args.args[0], flipped)
+            with closing(open_database(path)) as connection:
+                self.assertTrue(camera_module.saved_camera_mirrored(connection))
+                with patch.object(camera_module, "open_camera", return_value=reopened), \
+                     patch.object(camera_module.cv2, "imshow"), \
+                     patch.object(camera_module.cv2, "waitKey", side_effect=[ord("X"), 27]), \
+                     patch.object(camera_module.cv2, "getWindowProperty", return_value=1):
+                    camera_module.choose_camera(connection, "test", 0)
+                self.assertFalse(camera_module.saved_camera_mirrored(connection))
+
+    def test_invalid_mirror_setting_is_reported(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with closing(open_database(Path(directory) / "collection.db")) as connection:
+                with connection:
+                    connection.execute(
+                        "INSERT INTO app_settings (key, value) VALUES ('camera_mirrored', 'bad')"
+                    )
+                with self.assertRaisesRegex(ValueError, "Invalid saved camera mirror setting"):
+                    camera_module.saved_camera_mirrored(connection)
+
+    def test_scanner_switches_camera_and_releases_both_devices(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "collection.db"
+            original, selected = MagicMock(), MagicMock()
+            frame = np.zeros((100, 100, 3), dtype=np.uint8)
+            original.read.return_value = (True, frame)
+            selected.read.return_value = (True, frame)
+
+            def choose(connection, window, index, current):
+                current.release()
+                return selected, 1
+
+            with patch.object(main, "get_identifier"), \
+                 patch.object(main, "open_database", side_effect=lambda: open_database(path)), \
+                 patch.object(main, "open_camera", return_value=original), \
+                 patch.object(main, "choose_camera", side_effect=choose) as selector, \
+                 patch.object(main, "detect_card", return_value=None), \
+                 patch.object(main, "draw_frame", return_value=frame), \
+                 patch.object(main.cv2, "imshow"), \
+                 patch.object(main.cv2, "waitKey", side_effect=[ord("k"), ord("q")]), \
+                 patch.object(main.cv2, "getWindowProperty", return_value=1), \
+                 patch.object(main.cv2, "destroyAllWindows"):
+                main.run()
+            selector.assert_called_once()
+            original.release.assert_called_once()
+            selected.release.assert_called_once()
+            selected.read.assert_called_once()
+
+    def test_unavailable_saved_camera_opens_selector(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "collection.db"
+            with patch.object(main, "get_identifier"), \
+                 patch.object(main, "open_database", side_effect=lambda: open_database(path)), \
+                 patch.object(main, "open_camera", side_effect=RuntimeError("Camera unavailable")), \
+                 patch.object(main, "choose_camera", return_value=(None, 0)) as selector, \
+                 patch.object(main.cv2, "destroyAllWindows"):
+                main.run()
+            self.assertIn("Camera unavailable", str(selector.call_args.kwargs["error"]))
+
+    def test_select_camera_retries_failures_and_remembers_success(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "collection.db"
+            with closing(open_database(path)) as connection:
+                original = MagicMock()
+                selected = MagicMock()
+                with patch.object(camera_module, "open_camera",
+                                  side_effect=[RuntimeError("Camera unavailable"), selected]), \
+                     patch.object(camera_module.cv2, "imshow"), \
+                     patch.object(camera_module.cv2, "waitKey", side_effect=[ord("1"), ord("2")]), \
+                     patch.object(camera_module.cv2, "getWindowProperty", return_value=1):
+                    result, index = camera_module.choose_camera(connection, "test", 0, original)
+                self.assertIs(result, selected)
+                self.assertEqual(index, 2)
+                original.release.assert_called_once()
+            with closing(open_database(path)) as connection:
+                self.assertEqual(camera_module.saved_camera_index(connection), 2)
+
+    def test_cancel_reopens_previous_camera(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with closing(open_database(Path(directory) / "collection.db")) as connection:
+                original, reopened = MagicMock(), MagicMock()
+                with patch.object(camera_module, "open_camera", return_value=reopened) as opener, \
+                     patch.object(camera_module.cv2, "imshow"), \
+                     patch.object(camera_module.cv2, "waitKey", return_value=27), \
+                     patch.object(camera_module.cv2, "getWindowProperty", return_value=1):
+                    result, index = camera_module.choose_camera(connection, "test", 3, original)
+                opener.assert_called_once_with(3)
+                self.assertIs(result, reopened)
+                self.assertEqual(index, 3)
+                original.release.assert_called_once()
+
+    def test_failed_save_releases_new_camera(self):
+        device = MagicMock()
+        connection = MagicMock()
+        connection.execute.side_effect = [MagicMock(fetchone=lambda: None),
+                                          sqlite3.OperationalError("disk error")]
+        with patch.object(camera_module, "open_camera", return_value=device), \
+             patch.object(camera_module.cv2, "imshow"), \
+             patch.object(camera_module.cv2, "waitKey", return_value=ord("1")), \
+             patch.object(camera_module.cv2, "getWindowProperty", return_value=1):
+            with self.assertRaisesRegex(sqlite3.OperationalError, "disk error"):
+                camera_module.choose_camera(connection, "test", 0)
+        device.release.assert_called_once()
+
+    def test_camera_that_cannot_read_frame_is_released(self):
+        device = MagicMock()
+        device.isOpened.return_value = True
+        device.read.return_value = (False, None)
+        with patch.object(camera_module.cv2, "VideoCapture", return_value=device):
+            with self.assertRaisesRegex(RuntimeError, "could not provide a frame"):
+                camera_module.open_camera(2)
+        device.release.assert_called_once()
+
     def test_confirmation_choice_logs_selected_printing_once(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "collection.db"

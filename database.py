@@ -61,6 +61,10 @@ def open_database(path=config.DATABASE_PATH):
             );
             CREATE INDEX IF NOT EXISTS scan_history_reference
                 ON scan_history (game, scryfall_id);
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY NOT NULL,
+                value TEXT NOT NULL
+            );
             """
         )
     except sqlite3.Error:

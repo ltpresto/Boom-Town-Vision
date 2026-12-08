@@ -4,14 +4,30 @@
 
 1. On 64-bit Windows, open the
    [latest GitHub release](https://github.com/ltpresto/Boom-Town-Vision/releases/latest)
-   and download `BoomTownVision-Setup.exe` under **Assets**. This private
-   repository and its releases are accessible only to people with access.
+   and download `BoomTownVision-Setup.exe` under **Assets**.
 2. Double-click the downloaded installer and follow the prompts. Administrator
    permission is required. The installer uses an existing standard Tesseract
    installation if available; otherwise it runs the bundled official Tesseract
    installer with English data. Python is not required on the target computer.
 
 The installer is not code-signed, so Windows may display a security warning.
+
+### Updating the app
+
+The updater is included beginning with version 1.1.0. Earlier versions need
+this installer once to add it. In the scanner, press **B** to check for a new
+release, then **Y** to download and install it, or **N** to cancel. The app
+closes when the installer starts; reopen it after installation. Windows may
+ask for administrator approval. Updates preserve your collection and captures.
+The installer is checked against the GitHub release's SHA-256 digest; it is
+not digitally signed. Failed checks are shown on screen and in the terminal.
+
+To publish a later update, increase `VERSION` in `app_version.py`, build the
+installer, and publish it as `BoomTownVision-Setup.exe` in a GitHub release
+tagged `v` followed by that version (for example `v1.2.0`). The app checks
+the latest public release only; a release must have GitHub's SHA-256 asset
+digest. Downloaded update installers are stored in the installed app's
+`data\updates` folder and replaced by the next update.
 
 Open **BOOM TOWN VISION** from the Start menu. On first launch, keep the terminal
 window open while the app downloads and imports the Scryfall database. This
@@ -91,6 +107,16 @@ logs scans to a local collection after an automatic or manual match.
   default to nonfoil; select foil after removing the previous card.
 - **U**: undo the last scan in this scanner session.
 - **M**: open the collection menu.
+- **B**: check for a software update in the installed app.
+- **K**: change cameras. Press a number from **0** to **9** to try that
+  camera; the video returns when it opens. Press **K** again to try another
+  number, or **Esc** in the selector to return to the previous camera.
+  The selected number is remembered for the next launch. Finish or skip a
+  pending card match before changing cameras.
+- **K**, then **X**: toggle a horizontal camera flip to correct mirrored
+  video, then press **Esc** to return. The setting is remembered and applies
+  to the preview and card recognition for all cameras. Turn it off again if
+  the video is already correct.
 - **Q** or **Esc**: quit.
 
 The window displays the detection status; the terminal prints each saved file's
@@ -101,8 +127,10 @@ different resolution.
 ### Troubleshooting and tuning
 
 - Use good lighting, avoid glare, and keep the card distinct from the background.
-- If the wrong camera opens, change `CAMERA_INDEX` in `config.py` from `0` to
-  `1` or another index. Close other programs using the camera.
+- If the wrong camera opens, press **K** to try another camera number. If the
+  saved camera is unavailable at startup, the selector opens automatically.
+  Camera numbers can change when devices are connected or disconnected; close
+  other programs using the camera if it cannot be opened.
 - Detection, capture timing, camera resolution, and crop size are adjustable in
   `config.py`. The aspect-ratio check is approximate and may reject steeply
   tilted cards or detect card-shaped objects that aren't cards. Increase
@@ -152,6 +180,12 @@ upside-down cards, blurry text, and glare may need a clearer image or fail to
 match. Very blurry images may still produce the wrong suggestion,
 so check the result. `NAME_OCR_REGION` and matching thresholds in `config.py`
 can be adjusted. Restart the program after changing settings or refreshing data.
+
+If the title cannot be identified, the scanner also checks for a card's exact
+name in its rules text. This fallback requires two agreeing OCR readings and
+requires confirmation with the default confidence threshold; it cannot help
+cards that do not name themselves. Lighting, glare and small text can still
+prevent recognition.
 
 ## Step 4: printing suggestions
 

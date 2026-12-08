@@ -101,6 +101,42 @@ class MagicIdentifierTests(unittest.TestCase):
         with patch("magic_identifier.read_titles", side_effect=readings):
             self.assertEqual(self.identifier.identify_names(self.image), [])
 
+    def test_unreadable_title_uses_agreeing_self_reference_at_lower_confidence(self):
+        readings = ["Murder deals 3 damage to target creature.",
+                    "Murder deal 3 damage to target creature."]
+        with patch.object(self.identifier, "identify_names", return_value=[]), \
+             patch("magic_identifier.read_rules", return_value=readings), \
+             patch("magic_identifier.rank_printings", side_effect=lambda image, matches, path: matches):
+            matches = self.identifier.identify(self.image)
+        self.assertEqual({card_id for card_id, _ in matches}, {"murder-1", "murder-2"})
+        self.assertTrue(all(score == 0.70 for _, score in matches))
+
+    def test_rules_fallback_rejects_disagreement_and_ambiguous_names(self):
+        for readings in (
+            ["Murder deals damage.", "Other Card deals damage."],
+            ["Murder deals damage. Other Card deals damage."] * 2,
+            ["Murder is mentioned here.", "No card name here."],
+        ):
+            with self.subTest(readings=readings), \
+                 patch("magic_identifier.read_rules", return_value=readings):
+                self.assertEqual(self.identifier.identify_from_rules(self.image), [])
+
+    def test_rules_fallback_does_not_override_identified_title(self):
+        with patch.object(self.identifier, "identify_names", return_value=[("other", 1.0)]), \
+             patch("magic_identifier.read_rules") as rules, \
+             patch("magic_identifier.rank_printings", side_effect=lambda image, matches, path: matches):
+            self.assertEqual(self.identifier.identify(self.image), [("other", 1.0)])
+        rules.assert_not_called()
+
+    def test_rules_fallback_does_not_auto_log_even_with_collector_match(self):
+        readings = ["Murder deals damage."] * 2
+        with patch.object(self.identifier, "identify_names", return_value=[]), \
+             patch("magic_identifier.read_rules", return_value=readings), \
+             patch("printing_identifier.read_collector_text", return_value=["TST 1"]):
+            matches = self.identifier.identify(self.image)
+        self.assertTrue(matches)
+        self.assertTrue(all(score < 0.9 for _, score in matches))
+
     def test_ocr_uses_title_region(self):
         with patch("magic_identifier.tesseract_path", return_value="tesseract"), \
              patch("magic_identifier.pytesseract.image_to_string", return_value=" Murder \n") as ocr:

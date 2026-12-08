@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 
 import config
-from camera import open_camera
+from camera import choose_camera, open_camera, saved_camera_index, saved_camera_mirrored
 from collection_menu import CollectionMenu, show_menu
 from confirmation import draw_candidates, load_previews
 from database import open_database
@@ -21,6 +21,7 @@ from printing_identifier import reference_details
 from scan_workflow import ScanWorkflow
 from tracker import SteadyTracker
 from ui_text import draw_text, fit_text
+from updater import check_for_updates
 
 
 def save_capture(image):
@@ -47,7 +48,7 @@ def draw_frame(frame, corners, workflow, previews):
     if workflow.pending:
         controls = f"1-3/Enter: choose | S: skip | F: foil | U: undo | M: menu | Q: quit | {workflow.finish}"
     else:
-        controls = f"F: foil | U: undo | M: menu | Q: quit | Finish: {workflow.finish}"
+        controls = f"F: foil | U: undo | M: menu | K: camera | B: update | Q: quit | {workflow.finish}"
     display = draw_text(display, [
         (status, (12, 5), 22, color, 2),
         (controls, (12, 32), 19, (255, 255, 255), 2),
@@ -64,16 +65,27 @@ def run():
     with closing(open_database()) as connection:
         workflow = ScanWorkflow(connection)
         menu = CollectionMenu(connection)
-        camera = open_camera()
+        camera = None
         tracker = SteadyTracker()
         corners = None
         previews = []
         last_processed = float("-inf")
         try:
+            camera_index = saved_camera_index(connection)
+            try:
+                camera = open_camera(camera_index)
+            except RuntimeError as error:
+                print(str(error), flush=True)
+                camera, camera_index = choose_camera(connection, WINDOW, camera_index, error=error)
+                if camera is None:
+                    return
+            camera_mirrored = saved_camera_mirrored(connection)
             while True:
                 ok, frame = camera.read()
                 if not ok or frame is None:
                     raise RuntimeError("Could not read a frame from the camera.")
+                if camera_mirrored:
+                    frame = cv2.flip(frame, 1)
 
                 now = time.monotonic()
                 if now - last_processed >= 1 / config.PROCESS_FPS:
@@ -126,7 +138,30 @@ def run():
                 hold_present = tracker.captured and corners is not None
                 if key in (ord("q"), ord("Q"), 27):
                     break
-                if key in (ord("m"), ord("M")):
+                if key in (ord("b"), ord("B")):
+                    if workflow.pending:
+                        workflow.status = "Choose or skip the current match before updating"
+                        continue
+                    if check_for_updates(WINDOW):
+                        break
+                elif key in (ord("k"), ord("K")):
+                    if workflow.pending:
+                        workflow.status = "Choose or skip the current match before changing cameras"
+                        continue
+                    was_captured = tracker.captured
+                    old_camera = camera
+                    camera = None
+                    camera, camera_index = choose_camera(connection, WINDOW, camera_index, old_camera)
+                    if camera is None:
+                        break
+                    camera_mirrored = saved_camera_mirrored(connection)
+                    tracker = SteadyTracker()
+                    tracker.captured = was_captured
+                    workflow.release_hold()
+                    workflow.status = f"Camera {camera_index} selected - show a card"
+                    corners = None
+                    last_processed = float("-inf")
+                elif key in (ord("m"), ord("M")):
                     if show_menu(menu, WINDOW):
                         break
                     if not tracker.captured:
@@ -148,7 +183,8 @@ def run():
                 if cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
                     break
         finally:
-            camera.release()
+            if camera is not None:
+                camera.release()
             cv2.destroyAllWindows()
 
 
