@@ -70,6 +70,38 @@ class PrintingIdentifierTests(unittest.TestCase):
         self.assertLess(result[0][1], 0.75)
         self.assertGreater(result[0][1], result[1][1])
 
+    def test_sleeve_art_fallback_ranks_when_standard_art_has_no_match(self):
+        first = imagehash.ImageHash(np.zeros((8, 8), dtype=bool))
+        second = imagehash.ImageHash(np.ones((8, 8), dtype=bool))
+        unrelated = imagehash.ImageHash(np.indices((8, 8)).sum(axis=0) % 2 == 0)
+        color = np.zeros((4, 4, 3), dtype=np.float32)
+        with patch("printing_identifier.read_collector_text", return_value=[""]), \
+             patch("printing_identifier.card_art_features", return_value=[
+                 (unrelated, color, color), (second, color, color)
+             ]), \
+             patch("printing_identifier.imagehash.phash", side_effect=[first, second]), \
+             patch("printing_identifier.ArtCache") as cache:
+            cache.return_value.get_image.return_value = Image.new("RGB", (20, 20))
+            result = rank_printings(self.image, self.matches, self.path)
+        self.assertEqual(result[0][0], "two")
+        self.assertGreater(result[0][1], result[1][1])
+        self.assertLess(result[0][1], 0.75)
+
+    def test_sleeve_art_does_not_override_standard_art_match(self):
+        first = imagehash.ImageHash(np.zeros((8, 8), dtype=bool))
+        second = imagehash.ImageHash(np.ones((8, 8), dtype=bool))
+        color = np.zeros((4, 4, 3), dtype=np.float32)
+        with patch("printing_identifier.read_collector_text", return_value=[""]), \
+             patch("printing_identifier.card_art_features", return_value=[
+                 (first, color, color), (second, color, color)
+             ]), \
+             patch("printing_identifier.imagehash.phash", side_effect=[first, second]), \
+             patch("printing_identifier.ArtCache") as cache:
+            cache.return_value.get_image.return_value = Image.new("RGB", (20, 20))
+            result = rank_printings(self.image, self.matches, self.path)
+        self.assertEqual(result[0][0], "one")
+        self.assertEqual(result[1], ("two", 0.45))
+
     def test_missing_artwork_is_reported_and_leaves_uncertain_candidates(self):
         with patch("printing_identifier.read_collector_text", return_value=[""]), \
              patch("printing_identifier.ArtCache") as cache, \

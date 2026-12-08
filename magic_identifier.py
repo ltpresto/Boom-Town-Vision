@@ -156,9 +156,21 @@ class MagicIdentifier:
     def identify_names(self, card_image):
         """Return printing IDs ranked by name similarity and OCR agreement."""
         matches = self.rank_readings(read_titles(card_image), self.names)
-        if matches or not all(self.split_names):
+        if matches:
             return matches
 
+        if all(self.split_names):
+            matches = self.identify_split_names(card_image)
+            if matches:
+                return matches
+
+        sleeve_matches = self.rank_readings(
+            read_titles(card_image, config.SLEEVE_NAME_OCR_REGION), self.names
+        )
+        return [(printing_id, score * config.SLEEVE_TITLE_SCORE_FACTOR)
+                for printing_id, score in sleeve_matches]
+
+    def identify_split_names(self, card_image):
         split_matches = {}
         single_title_matches = {}
         for rotation in (cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE):

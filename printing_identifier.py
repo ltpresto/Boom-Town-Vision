@@ -133,15 +133,16 @@ def card_art_features(card_image, layout):
     result = []
     for index, image in enumerate(images):
         height, width = image.shape[:2]
-        left, top, right, bottom = region
-        crop = image[int(top * height):int(bottom * height),
-                     int(left * width):int(right * width)]
-        if crop.size == 0:
-            raise ValueError("The configured artwork region is empty.")
-        art = Image.fromarray(cv2.cvtColor(crop, cv2.COLOR_BGR2RGB))
         full = card_image if index == 0 else cv2.rotate(card_image, cv2.ROTATE_180)
         full = Image.fromarray(cv2.cvtColor(full, cv2.COLOR_BGR2RGB))
-        result.append((imagehash.phash(art), rgb_signature(art), rgb_signature(full)))
+        regions = [region] if layout == "split" else [region, config.SLEEVE_ART_REGION]
+        for left, top, right, bottom in regions:
+            crop = image[int(top * height):int(bottom * height),
+                         int(left * width):int(right * width)]
+            if crop.size == 0:
+                raise ValueError("The configured artwork region is empty.")
+            art = Image.fromarray(cv2.cvtColor(crop, cv2.COLOR_BGR2RGB))
+            result.append((imagehash.phash(art), rgb_signature(art), rgb_signature(full)))
     return result
 
 
@@ -224,6 +225,8 @@ def compare_artwork(card_image, name_matches, details, scores):
     limited = False
     unavailable = False
     color_incomplete = False
+    primary_matched = False
+    sleeve_scores = {}
     try:
         for card_id, name_score in name_matches:
             card = details[card_id]
@@ -240,9 +243,17 @@ def compare_artwork(card_image, name_matches, details, scores):
                     continue
                 reference_hash = imagehash.phash(reference_art)
                 reference_color = rgb_signature(reference_art)
+                primary_count = 2 if layout == "split" else 1
+                for local_hash, art_color, _ in features[layout][primary_count:]:
+                    distance = local_hash - reference_hash
+                    if distance <= config.ART_HASH_MAX_DISTANCE:
+                        similarity = (1 - config.ART_RGB_WEIGHT) * (1 - distance / 64)
+                        similarity += config.ART_RGB_WEIGHT * rgb_similarity(art_color, reference_color)
+                        score = name_score * (0.5 + 0.2 * similarity)
+                        sleeve_scores[card_id] = max(sleeve_scores.get(card_id, 0), score)
                 eligible = [
                     (local_hash - reference_hash, art_color, full_color)
-                    for local_hash, art_color, full_color in features[layout]
+                    for local_hash, art_color, full_color in features[layout][:primary_count]
                     if local_hash - reference_hash <= config.ART_HASH_MAX_DISTANCE
                 ]
                 if not eligible:
@@ -268,13 +279,18 @@ def compare_artwork(card_image, name_matches, details, scores):
                         color = (color + rgb_similarity(full_color, normal_color)) / 2
                     similarity = (1 - config.ART_RGB_WEIGHT) * (1 - distance / 64)
                     similarity += config.ART_RGB_WEIGHT * color
-                    scores[card_id] = max(scores[card_id], name_score * (0.5 + 0.2 * similarity))
+                    score = name_score * (0.5 + 0.2 * similarity)
+                    primary_matched = True
+                    scores[card_id] = max(scores[card_id], score)
                 if normal_error is not None:
                     raise normal_error
     except (requests.RequestException, OSError, ValueError, UnidentifiedImageError) as error:
         print(f"Warning: artwork comparison incomplete: {error}", file=sys.stderr, flush=True)
     finally:
         cache.close()
+    if not primary_matched:
+        for card_id, score in sleeve_scores.items():
+            scores[card_id] = max(scores[card_id], score)
     if limited:
         print(
             "Warning: artwork download limit reached; some candidates were not compared.",

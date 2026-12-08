@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import numpy as np
 
+import config
 from database import open_database
 from magic_identifier import MagicIdentifier, read_titles
 
@@ -73,6 +74,14 @@ class MagicIdentifierTests(unittest.TestCase):
             matches = self.identifier.identify_names(self.image)
         self.assertIn(matches[0][0], {"murder-1", "murder-2"})
 
+    def test_lower_title_fallback_recovers_name_at_reduced_confidence(self):
+        with patch("magic_identifier.read_titles", side_effect=[[""] * 4, ["Murder"] * 4]) as titles, \
+             patch.object(self.identifier, "identify_split_names", return_value=[]):
+            matches = self.identifier.identify_names(self.image)
+        self.assertEqual({card_id for card_id, _ in matches}, {"murder-1", "murder-2"})
+        self.assertTrue(all(score < 1 for _, score in matches))
+        self.assertEqual(titles.call_args.args[1], config.SLEEVE_NAME_OCR_REGION)
+
     def test_sideways_split_titles_match_the_same_printing(self):
         readings = [
             [""] * 4,
@@ -92,12 +101,12 @@ class MagicIdentifierTests(unittest.TestCase):
         self.assertLess(matches[0][1], 1)
 
     def test_split_fallback_rejects_a_weak_single_title(self):
-        readings = [[""] * 4, ["Fyre"] * 4, [""] * 4, [""] * 4, [""] * 4]
+        readings = [[""] * 4, ["Fyre"] * 4, [""] * 4, [""] * 4, [""] * 4, [""] * 4]
         with patch("magic_identifier.read_titles", side_effect=readings):
             self.assertEqual(self.identifier.identify_names(self.image), [])
 
     def test_split_fallback_requires_the_correct_title_on_each_side(self):
-        readings = [[""] * 4, ["Fire"] * 4, ["Fire"] * 4, [""] * 4, [""] * 4]
+        readings = [[""] * 4, ["Fire"] * 4, ["Fire"] * 4, [""] * 4, [""] * 4, [""] * 4]
         with patch("magic_identifier.read_titles", side_effect=readings):
             self.assertEqual(self.identifier.identify_names(self.image), [])
 

@@ -178,6 +178,10 @@ crop using multiple image enhancements. The camera window shows the best
 possible printing; the terminal lists up to three printing suggestions.
 Remove the card to try another.
 
+If the usual title area cannot be read, it also tries a lower title position,
+which can help when a sleeve shifts the card within the detected outline. Those
+suggestions have reduced confidence and should be checked carefully.
+
 The scanner matches double-faced and split card face names against their parent
 printings. If the standard title cannot be read, it also checks both sideways
 split-card title bars. A clear match on both bars is preferred; if one is
@@ -202,6 +206,8 @@ cannot be read, it compares the artwork with candidate Scryfall art crops.
 For close artwork matches, it also compares RGB colors in the art and, when
 available, the whole card against Scryfall's normal image. Color is a supporting
 signal only; lighting, glare, foil and camera settings can change it.
+If the standard artwork crop produces no close match, an alternate crop can
+help when a sleeve changes the card's position within the outline.
 Images are downloaded on demand and cached in the Git-ignored `data\art_cache`
 folder; the webcam image is not uploaded. The first comparison may take time.
 
