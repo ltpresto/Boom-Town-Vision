@@ -1,0 +1,292 @@
+"""Use collector text and cached artwork to rank Magic printings."""
+
+import hashlib
+import io
+import json
+import re
+import sqlite3
+import sys
+import time
+from contextlib import closing
+from pathlib import Path
+from urllib.parse import urlparse
+
+import cv2
+import imagehash
+import numpy as np
+import pytesseract
+import requests
+from PIL import Image, UnidentifiedImageError
+
+import config
+
+
+def read_collector_text(card_image):
+    height, width = card_image.shape[:2]
+    left, top, right, bottom = config.COLLECTOR_OCR_REGION
+    crop = card_image[int(top * height):int(bottom * height),
+                      int(left * width):int(right * width)]
+    if crop.size == 0:
+        raise ValueError("The configured collector text region is empty.")
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    gray = cv2.resize(gray, None, fx=config.COLLECTOR_OCR_SCALE,
+                      fy=config.COLLECTOR_OCR_SCALE, interpolation=cv2.INTER_CUBIC)
+    _, thresholded = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    try:
+        return [
+            pytesseract.image_to_string(image, lang="eng", config="--psm 6")
+            for image in (gray, thresholded)
+        ]
+    except (pytesseract.TesseractError, pytesseract.TesseractNotFoundError) as error:
+        raise RuntimeError(f"Collector text OCR failed: {error}") from error
+
+
+def normalize_collector_number(number):
+    number = number.upper()
+    match = re.fullmatch(r"0*(\d+)([A-Z]*)", number)
+    if match:
+        return str(int(match.group(1))) + match.group(2)
+    return number
+
+
+def matches_collector_text(readings, set_code, collector_number):
+    """Require the exact set and collector number in one OCR reading."""
+    expected_set = set_code.upper()
+    expected_number = normalize_collector_number(collector_number)
+    for reading in readings:
+        tokens = re.findall(r"[A-Z0-9]+(?:-[A-Z0-9]+)*", reading.upper())
+        if expected_set in tokens and any(
+            normalize_collector_number(token) == expected_number for token in tokens
+        ):
+            return True
+    return False
+
+
+def reference_details(database_path, ids):
+    details = {}
+    with closing(sqlite3.connect(database_path)) as connection:
+        for start in range(0, len(ids), 500):
+            batch = ids[start:start + 500]
+            placeholders = ",".join("?" for _ in batch)
+            rows = connection.execute(
+                "SELECT scryfall_id, name, set_code, set_name, collector_number, "
+                "layout, art_image_url, normal_image_url, card_faces FROM reference_cards "
+                f"WHERE game = 'magic' AND scryfall_id IN ({placeholders})",
+                batch,
+            )
+            for card_id, name, set_code, set_name, number, layout, art, normal, faces in rows:
+                faces = json.loads(faces)
+                urls = [art] if art else []
+                urls.extend(
+                    face.get("image_uris", {}).get("art_crop")
+                    for face in faces
+                    if face.get("image_uris", {}).get("art_crop")
+                )
+                normal_urls = [normal] if normal else []
+                normal_urls.extend(
+                    face.get("image_uris", {}).get("normal")
+                    for face in faces
+                    if face.get("image_uris", {}).get("normal")
+                )
+                image_pairs = []
+                if art:
+                    image_pairs.append((art, normal))
+                for face in faces:
+                    face_images = face.get("image_uris", {})
+                    if face_images.get("art_crop"):
+                        image_pairs.append((face_images["art_crop"], face_images.get("normal")))
+                details[card_id] = {
+                    "name": name, "set_code": set_code, "set_name": set_name,
+                    "collector_number": number, "layout": layout, "art_urls": urls,
+                    "normal_urls": normal_urls,
+                    "image_pairs": image_pairs,
+                }
+    missing = set(ids) - details.keys()
+    if missing:
+        raise RuntimeError(f"{len(missing)} candidate printing(s) missing from the reference database.")
+    return details
+
+
+def rgb_signature(image):
+    """Compare spatial RGB colors after compensating for overall brightness."""
+    pixels = np.asarray(image.convert("RGB").resize((4, 4), Image.Resampling.BOX), dtype=np.float32) / 255
+    brightness = float(pixels.mean())
+    if brightness > 0.05:
+        pixels = np.clip(pixels * (0.5 / brightness), 0, 1)
+    return pixels
+
+
+def rgb_similarity(first, second):
+    return float(np.clip(1 - np.abs(first - second).mean(), 0, 1))
+
+
+def card_art_features(card_image, layout):
+    if layout == "split":
+        images = [cv2.rotate(card_image, rotation) for rotation in
+                  (cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE)]
+        region = config.SPLIT_ART_REGION
+    elif layout in ("normal", "transform", "modal_dfc", "reversible_card"):
+        images = [card_image]
+        region = config.ART_OCR_REGION
+    else:
+        return []
+    result = []
+    for index, image in enumerate(images):
+        height, width = image.shape[:2]
+        left, top, right, bottom = region
+        crop = image[int(top * height):int(bottom * height),
+                     int(left * width):int(right * width)]
+        if crop.size == 0:
+            raise ValueError("The configured artwork region is empty.")
+        art = Image.fromarray(cv2.cvtColor(crop, cv2.COLOR_BGR2RGB))
+        full = card_image if index == 0 else cv2.rotate(card_image, cv2.ROTATE_180)
+        full = Image.fromarray(cv2.cvtColor(full, cv2.COLOR_BGR2RGB))
+        result.append((imagehash.phash(art), rgb_signature(art), rgb_signature(full)))
+    return result
+
+
+class ArtCache:
+    last_request = None
+
+    def __init__(self, directory):
+        self.directory = Path(directory)
+        self.downloads = 0
+        self.session = requests.Session()
+        self.session.headers.update(
+            {"User-Agent": config.SCRYFALL_USER_AGENT, "Accept": "image/*"}
+        )
+
+    def close(self):
+        self.session.close()
+
+    def get_hash(self, url):
+        image = self.get_image(url)
+        return imagehash.phash(image) if image is not None else None
+
+    def get_image(self, url):
+        parsed = urlparse(url)
+        if parsed.scheme != "https" or parsed.hostname != "cards.scryfall.io":
+            raise ValueError("Artwork URL is not an HTTPS Scryfall image URL.")
+        path = self.directory / (hashlib.sha256(url.encode("utf-8")).hexdigest() + ".jpg")
+        if path.is_file():
+            with Image.open(path) as image:
+                return image.convert("RGB")
+        if self.downloads >= config.ART_MAX_DOWNLOADS_PER_SCAN:
+            return None
+        if ArtCache.last_request is not None:
+            delay = config.SCRYFALL_REQUEST_DELAY_SECONDS - (time.monotonic() - ArtCache.last_request)
+            if delay > 0:
+                time.sleep(delay)
+        ArtCache.last_request = time.monotonic()
+        self.downloads += 1
+        with self.session.get(url, timeout=(10, 20), stream=True, allow_redirects=False) as response:
+            response.raise_for_status()
+            if response.is_redirect:
+                raise ValueError("Scryfall artwork request unexpectedly redirected.")
+            content = bytearray()
+            for chunk in response.iter_content(chunk_size=65536):
+                content.extend(chunk)
+                if len(content) > 5 * 1024 * 1024:
+                    raise ValueError("Scryfall artwork image exceeds the size limit.")
+        with Image.open(io.BytesIO(content)) as image:
+            result = image.convert("RGB")
+        self.directory.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        return result
+
+
+def rank_printings(card_image, name_matches, database_path):
+    if not name_matches:
+        return []
+    details = reference_details(database_path, [card_id for card_id, _ in name_matches])
+    readings = read_collector_text(card_image)
+    exact_ids = {
+        card_id for card_id, _ in name_matches
+        if matches_collector_text(
+            readings, details[card_id]["set_code"], details[card_id]["collector_number"]
+        )
+    }
+    scores = {card_id: score * 0.45 for card_id, score in name_matches}
+    if exact_ids:
+        for card_id, score in name_matches:
+            if card_id in exact_ids:
+                scores[card_id] = score * (0.93 if len(exact_ids) == 1 else 0.75)
+    else:
+        compare_artwork(card_image, name_matches, details, scores)
+    return sorted(scores.items(), key=lambda item: (-item[1], item[0]))
+
+
+def compare_artwork(card_image, name_matches, details, scores):
+    if not 0 <= config.ART_RGB_WEIGHT <= 1:
+        raise ValueError("ART_RGB_WEIGHT must be between 0 and 1.")
+    cache = ArtCache(config.ART_CACHE_DIR)
+    features = {}
+    limited = False
+    unavailable = False
+    color_incomplete = False
+    try:
+        for card_id, name_score in name_matches:
+            card = details[card_id]
+            layout = card["layout"]
+            if layout not in features:
+                features[layout] = card_art_features(card_image, layout)
+            if not features[layout] or not card["image_pairs"]:
+                unavailable = True
+                continue
+            for url, normal_url in card["image_pairs"]:
+                reference_art = cache.get_image(url)
+                if reference_art is None:
+                    limited = True
+                    continue
+                reference_hash = imagehash.phash(reference_art)
+                reference_color = rgb_signature(reference_art)
+                eligible = [
+                    (local_hash - reference_hash, art_color, full_color)
+                    for local_hash, art_color, full_color in features[layout]
+                    if local_hash - reference_hash <= config.ART_HASH_MAX_DISTANCE
+                ]
+                if not eligible:
+                    continue
+                normal_color = None
+                normal_error = None
+                if normal_url:
+                    try:
+                        normal_image = cache.get_image(normal_url)
+                    except (requests.RequestException, OSError, ValueError, UnidentifiedImageError) as error:
+                        normal_error = error
+                        normal_image = None
+                    if normal_image is None:
+                        if normal_error is None:
+                            limited = True
+                    else:
+                        normal_color = rgb_signature(normal_image)
+                if normal_color is None:
+                    color_incomplete = True
+                for distance, art_color, full_color in eligible:
+                    color = rgb_similarity(art_color, reference_color)
+                    if normal_color is not None:
+                        color = (color + rgb_similarity(full_color, normal_color)) / 2
+                    similarity = (1 - config.ART_RGB_WEIGHT) * (1 - distance / 64)
+                    similarity += config.ART_RGB_WEIGHT * color
+                    scores[card_id] = max(scores[card_id], name_score * (0.5 + 0.2 * similarity))
+                if normal_error is not None:
+                    raise normal_error
+    except (requests.RequestException, OSError, ValueError, UnidentifiedImageError) as error:
+        print(f"Warning: artwork comparison incomplete: {error}", file=sys.stderr, flush=True)
+    finally:
+        cache.close()
+    if limited:
+        print(
+            "Warning: artwork download limit reached; some candidates were not compared.",
+            file=sys.stderr, flush=True,
+        )
+    if unavailable:
+        print(
+            "Warning: some candidates have no supported artwork for comparison.",
+            file=sys.stderr, flush=True,
+        )
+    if color_incomplete:
+        print(
+            "Warning: some full-card images were unavailable; compared artwork colors only.",
+            file=sys.stderr, flush=True,
+        )

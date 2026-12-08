@@ -1,0 +1,166 @@
+# BOOM TOWN CARDS scanner
+
+## Step 1: camera and card detection
+
+The camera detects a card-shaped outline and saves a flattened PNG after the
+card is held steady. It identifies printings using the reference database and
+logs scans to a local collection after an automatic or manual match.
+
+### Setup on Windows
+
+1. Install Python 3.11 or newer from [python.org](https://www.python.org/downloads/).
+   During installation, select **Add Python to PATH**.
+2. Open this folder in VS Code and open **Terminal > New Terminal**.
+3. Install [Tesseract OCR for Windows](https://github.com/UB-Mannheim/tesseract/wiki)
+   with English language data. The default installation location is detected
+   automatically; for a different location, set `TESSERACT_CMD` in `config.py`.
+4. Run:
+
+   ```powershell
+   py -m venv .venv
+   .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+   .\.venv\Scripts\python.exe scryfall_import.py
+   .\.venv\Scripts\python.exe main.py
+   ```
+
+5. Hold one card in view, with all four corners visible, for about one second.
+   The outline turns green and a PNG is saved in `captures`. Follow the
+   confirmation prompts if they appear. Remove the card from view before
+   scanning another.
+
+### Scanner keys
+
+- **1**, **2**, or **3**: select a candidate; **Enter** selects the first.
+- **S**: skip a pending match without adding it.
+- **F**: toggle nonfoil/foil before scanning or confirming. After a scan, while
+  the card is still in view, it changes only that scan's finish. New holds
+  default to nonfoil; select foil after removing the previous card.
+- **U**: undo the last scan in this scanner session.
+- **M**: open the collection menu.
+- **Q** or **Esc**: quit.
+
+The window displays the detection status; the terminal prints each saved file's
+path. Captures are ignored by Git because they may be numerous or personal.
+The requested camera resolution is a preference; the webcam may use a
+different resolution.
+
+### Troubleshooting and tuning
+
+- Use good lighting, avoid glare, and keep the card distinct from the background.
+- If the wrong camera opens, change `CAMERA_INDEX` in `config.py` from `0` to
+  `1` or another index. Close other programs using the camera.
+- Detection, capture timing, camera resolution, and crop size are adjustable in
+  `config.py`. The aspect-ratio check is approximate and may reject steeply
+  tilted cards or detect card-shaped objects that aren't cards. Increase
+  `MIN_CARD_AREA_FRACTION` if smaller background objects trigger detections.
+- The crop is rotated to portrait, but upside-down cards and cards held sideways
+  may require manual rotation. Card orientation recognition is not yet included.
+- The scanner window uses the Windows Times New Roman font. If it is installed
+  elsewhere, set `UI_FONT_PATH` in `config.py`.
+
+## Step 2: Scryfall reference database
+
+In a terminal opened in the project folder, install the updated requirements,
+then download and import the data:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe scryfall_import.py
+```
+
+The first run downloads Scryfall's compressed Default Cards JSON Lines file and
+streams English printings into `data\collection.sqlite3`. This can take several minutes and
+requires substantial disk space. Later runs use the cached file unless it is
+older than `SCRYFALL_MAX_AGE_DAYS` in `config.py`. To force a fresh download:
+
+```powershell
+.\.venv\Scripts\python.exe scryfall_import.py --refresh
+```
+
+The cache and database are in the Git-ignored `data` folder. Importing again
+updates reference records without deleting collection entries. A printing no
+longer in the bulk file is retained if it is in the collection. The database
+schema stores collection records separately from reference data.
+
+## Step 3: card name recognition
+
+After loading the reference database, the camera reads the title of each saved
+crop using multiple image enhancements. The camera window shows the best
+possible printing; the terminal lists up to three printing suggestions.
+Remove the card to try another.
+
+The scanner matches double-faced and split card face names against their parent
+printings. If the standard title cannot be read, it also checks both sideways
+split-card title bars. A clear match on both bars is preferred; if one is
+unreadable, a strong match on the other can be suggested with a lower score.
+Other unusual layouts,
+upside-down cards, blurry text, and glare may need a clearer image or fail to
+match. Very blurry images may still produce the wrong suggestion,
+so check the result. `NAME_OCR_REGION` and matching thresholds in `config.py`
+can be adjusted. Restart the program after changing settings or refreshing data.
+
+## Step 4: printing suggestions
+
+The scanner tries to read the set code and collector number at the bottom of
+the card. When both match a candidate, it ranks that printing higher. If they
+cannot be read, it compares the artwork with candidate Scryfall art crops.
+For close artwork matches, it also compares RGB colors in the art and, when
+available, the whole card against Scryfall's normal image. Color is a supporting
+signal only; lighting, glare, foil and camera settings can change it.
+Images are downloaded on demand and cached in the Git-ignored `data\art_cache`
+folder; the webcam image is not uploaded. The first comparison may take time.
+
+Scores are heuristic ranking signals, **not calibrated probabilities**. Artwork
+is not unique to a printing, and foil, alternate frames, older frames, blurry
+text, and unusual layouts can be difficult to distinguish. Suggestions may be
+wrong; verify the set and collector number. The terminal reports network errors
+or when the configurable download limit is reached, and uncompared candidates
+remain in the results at lower, name-only scores. An internet connection is
+needed for images not already cached. Collector and artwork regions, RGB weight,
+download limit, and hash threshold are configurable in `config.py`.
+
+## Step 5: collection and confirmation
+
+The scanner automatically adds a result above `AUTO_LOG_CONFIDENCE` only when
+its lead over the next result is at least `AUTO_LOG_MIN_MARGIN`. A green
+confirmation appears when a card is added. Otherwise, choose one of the top
+three candidates or skip; nothing is added until you choose. Candidate images
+are downloaded and cached on demand. If an image cannot be loaded, the window
+shows a placeholder and the terminal explains the problem.
+
+Scores are heuristics, so automatic matches can still be wrong. To require
+confirmation for every scan, set `AUTO_LOG_CONFIDENCE = 1.0` in `config.py` and
+restart. Scanning the same printing and finish again increases its quantity.
+Undo only covers scans made during the current run.
+
+Press **M** in the scanner to open its menu. Press **C** for the collection,
+grouped by printing and finish with quantities, or **H** for individual scans,
+newest first. Use **P** and **N** to move between pages, then **M** or **Esc**
+to return to the camera. Scanning is paused while the menu is open.
+
+Individual scan history starts with scans made after this feature was added;
+earlier scans remain in the collection but cannot be reconstructed as individual
+events. Undone scans remain in history marked **UNDONE**. Skipped and unmatched
+scans are not recorded as individual events.
+
+View your collection:
+
+```powershell
+.\.venv\Scripts\python.exe collection.py
+```
+
+Export to CSV (choose a new filename; existing files are not overwritten):
+
+```powershell
+.\.venv\Scripts\python.exe collection.py --export data\collection-export.csv
+```
+
+The collection database and the example export path are ignored by Git.
+
+## Tests
+
+Run the automated tests with:
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests
+```

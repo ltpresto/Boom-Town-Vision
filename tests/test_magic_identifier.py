@@ -1,0 +1,118 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import numpy as np
+
+from database import open_database
+from magic_identifier import MagicIdentifier, read_titles
+
+
+class MagicIdentifierTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        path = Path(self.directory.name) / "cards.sqlite3"
+        connection = open_database(path)
+        with connection:
+            for card_id, name, faces, layout in [
+                ("murder-1", "Murder", [], "normal"),
+                ("murder-2", "Murder", [], "normal"),
+                ("transform", "Front Name // Back Name", [{"name": "Front Name"}, {"name": "Back Name"}], "transform"),
+                ("split", "Fire // Ice", [{"name": "Fire"}, {"name": "Ice"}], "split"),
+                ("other", "Other Card", [], "normal"),
+            ]:
+                connection.execute(
+                    "INSERT INTO reference_cards (scryfall_id, name, set_code, set_name, "
+                    "collector_number, lang, finishes, frame_effects, promo, layout, "
+                    "image_uris, card_faces) VALUES (?, ?, 'tst', 'Test', '1', 'en', "
+                    "'[]', '[]', 0, ?, '{}', ?)",
+                    (card_id, name, layout, json.dumps(faces)),
+                )
+        connection.close()
+        self.identifier = MagicIdentifier(path)
+        self.image = np.zeros((880, 630, 3), dtype=np.uint8)
+
+    def match(self, ocr_text):
+        with patch("magic_identifier.read_titles", return_value=[ocr_text] * 4):
+            return self.identifier.identify_names(self.image)
+
+    def test_fuzzy_match_returns_all_printings_without_picking_one(self):
+        matches = self.match("Mur der")
+        self.assertEqual({item[0] for item in matches[:2]}, {"murder-1", "murder-2"})
+        self.assertEqual(matches[0][1], matches[1][1])
+        self.assertLess(matches[0][1], 1)
+        self.assertEqual(self.identifier.summarize(matches)[0][0], "Murder")
+        self.assertEqual(self.identifier.summarize(matches)[0][2], 2)
+
+    def test_face_and_split_names_match_parent_printing(self):
+        self.assertEqual(self.match("Back Name")[0], ("transform", 1.0))
+        self.assertEqual(self.match("Fire")[0], ("split", 1.0))
+        self.assertEqual(self.match("Fire // Ice")[0], ("split", 1.0))
+
+    def test_unreadable_or_unrelated_names_do_not_match(self):
+        self.assertEqual(self.match(""), [])
+        self.assertEqual(self.match("ab"), [])
+        self.assertEqual(self.match("zzzzzzzzzzzzzz"), [])
+
+    def test_multiple_readings_recover_a_name_missed_by_the_first(self):
+        with patch(
+            "magic_identifier.read_titles",
+            return_value=["zzzzzzzz", "Mur der", "Murder", "Murder"],
+        ):
+            matches = self.identifier.identify_names(self.image)
+        self.assertIn(matches[0][0], {"murder-1", "murder-2"})
+
+    def test_one_misread_does_not_override_consistent_readings(self):
+        with patch(
+            "magic_identifier.read_titles",
+            return_value=["Other Card", "Mur der", "Murder", "Murder"],
+        ):
+            matches = self.identifier.identify_names(self.image)
+        self.assertIn(matches[0][0], {"murder-1", "murder-2"})
+
+    def test_sideways_split_titles_match_the_same_printing(self):
+        readings = [
+            [""] * 4,
+            ["Fire"] * 4,
+            ["Ice"] * 4,
+            [""] * 4,
+            [""] * 4,
+        ]
+        with patch("magic_identifier.read_titles", side_effect=readings):
+            self.assertEqual(self.identifier.identify_names(self.image), [("split", 1.0)])
+
+    def test_split_fallback_can_use_one_clear_title_at_lower_score(self):
+        readings = [[""] * 4, ["Fire"] * 4, [""] * 4, [""] * 4, [""] * 4]
+        with patch("magic_identifier.read_titles", side_effect=readings):
+            matches = self.identifier.identify_names(self.image)
+        self.assertEqual(matches[0][0], "split")
+        self.assertLess(matches[0][1], 1)
+
+    def test_split_fallback_rejects_a_weak_single_title(self):
+        readings = [[""] * 4, ["Fyre"] * 4, [""] * 4, [""] * 4, [""] * 4]
+        with patch("magic_identifier.read_titles", side_effect=readings):
+            self.assertEqual(self.identifier.identify_names(self.image), [])
+
+    def test_split_fallback_requires_the_correct_title_on_each_side(self):
+        readings = [[""] * 4, ["Fire"] * 4, ["Fire"] * 4, [""] * 4, [""] * 4]
+        with patch("magic_identifier.read_titles", side_effect=readings):
+            self.assertEqual(self.identifier.identify_names(self.image), [])
+
+    def test_ocr_uses_title_region(self):
+        with patch("magic_identifier.tesseract_path", return_value="tesseract"), \
+             patch("magic_identifier.pytesseract.image_to_string", return_value=" Murder \n") as ocr:
+            self.assertEqual(read_titles(self.image), ["Murder"] * 4)
+        image = ocr.call_args.args[0]
+        self.assertLess(image.shape[0], self.image.shape[0])
+        self.assertEqual(ocr.call_args.kwargs["lang"], "eng")
+
+    def test_missing_database_reports_how_to_initialize(self):
+        with self.assertRaisesRegex(RuntimeError, "scryfall_import"):
+            MagicIdentifier(Path(self.directory.name) / "missing.db")
+
+
+if __name__ == "__main__":
+    unittest.main()

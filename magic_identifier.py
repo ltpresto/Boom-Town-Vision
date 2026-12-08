@@ -1,0 +1,192 @@
+"""Magic name recognition. Scores are not exact-printing confidence."""
+
+import json
+import os
+import re
+import shutil
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+import cv2
+import pytesseract
+from rapidfuzz import fuzz, process
+
+import config
+from printing_identifier import rank_printings
+
+
+def normalize_name(name):
+    return " ".join(re.sub(r"[^\w]+", " ", name.casefold()).split())
+
+
+def tesseract_path():
+    if config.TESSERACT_CMD:
+        path = Path(config.TESSERACT_CMD)
+        if not path.is_file():
+            raise RuntimeError(f"Tesseract executable not found: {path}")
+        return str(path)
+    executable = shutil.which("tesseract")
+    if executable:
+        return executable
+    path = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Tesseract-OCR" / "tesseract.exe"
+    if path.is_file():
+        return str(path)
+    raise RuntimeError(
+        "Tesseract not found. Install Tesseract with English data, "
+        "or set TESSERACT_CMD in config.py. See README.md."
+    )
+
+
+def read_titles(card_image, region_coordinates=None):
+    if card_image is None or card_image.size == 0:
+        raise ValueError("The card image is empty.")
+    height, width = card_image.shape[:2]
+    left, top, right, bottom = (
+        config.NAME_OCR_REGION if region_coordinates is None else region_coordinates
+    )
+    region = card_image[int(top * height):int(bottom * height),
+                        int(left * width):int(right * width)]
+    if region.size == 0:
+        raise ValueError("The configured title region is empty.")
+    gray = cv2.cvtColor(region, cv2.COLOR_BGR2GRAY)
+    scaled = cv2.resize(
+        gray, None, fx=config.NAME_OCR_SCALE, fy=config.NAME_OCR_SCALE,
+        interpolation=cv2.INTER_CUBIC,
+    )
+    sharpened = cv2.addWeighted(
+        scaled, 2.0, cv2.GaussianBlur(scaled, (0, 0), 1.0), -1.0, 0
+    )
+    _, thresholded = cv2.threshold(
+        scaled, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
+    )
+    contrast = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(scaled)
+    pytesseract.pytesseract.tesseract_cmd = tesseract_path()
+    try:
+        return [
+            pytesseract.image_to_string(image, lang="eng", config="--psm 7").strip()
+            for image in (scaled, sharpened, thresholded, contrast)
+        ]
+    except pytesseract.TesseractError as error:
+        raise RuntimeError(f"Tesseract OCR failed: {error}") from error
+    except pytesseract.TesseractNotFoundError as error:
+        raise RuntimeError(f"Tesseract executable could not be started: {error}") from error
+
+
+class MagicIdentifier:
+    def __init__(self, database_path):
+        if not Path(database_path).is_file():
+            raise RuntimeError("Reference database not found. Run scryfall_import.py first.")
+        self.database_path = database_path
+        self.names = {}
+        self.split_names = ({}, {})
+        self.printing_names = {}
+        with closing(sqlite3.connect(database_path)) as connection:
+            rows = connection.execute(
+                "SELECT scryfall_id, name, card_faces, layout FROM reference_cards "
+                "WHERE game = 'magic' AND lang = 'en'"
+            )
+            for printing_id, name, faces_json, layout in rows:
+                self.printing_names[printing_id] = name
+                faces = json.loads(faces_json)
+                aliases = {name, *name.split(" // ")}
+                aliases.update(face["name"] for face in faces if face.get("name"))
+                for alias in aliases:
+                    normalized = normalize_name(alias)
+                    if normalized:
+                        self.names.setdefault(normalized, []).append(printing_id)
+                if layout == "split":
+                    face_names = [face.get("name", "") for face in faces]
+                    if len(face_names) < 2:
+                        face_names = name.split(" // ")
+                    for index, face_name in enumerate(face_names[:2]):
+                        normalized = normalize_name(face_name)
+                        if normalized:
+                            self.split_names[index].setdefault(normalized, []).append(printing_id)
+        if not self.names:
+            raise RuntimeError("No English Magic reference cards found. Run scryfall_import.py first.")
+
+    def rank_readings(self, readings, names):
+        scores_by_printing = {}
+        for reading in readings:
+            query = normalize_name(reading)
+            if len(query.replace(" ", "")) < config.NAME_MATCH_MIN_LENGTH:
+                continue
+            aliases = process.extract(
+                query, names.keys(), scorer=fuzz.ratio,
+                score_cutoff=config.NAME_MATCH_SCORE_CUTOFF,
+                limit=config.NAME_MATCH_MAX_NAMES,
+            )
+            reading_scores = {}
+            for alias, score, _ in aliases:
+                for printing_id in names[alias]:
+                    reading_scores[printing_id] = max(
+                        reading_scores.get(printing_id, 0), score / 100
+                    )
+            for printing_id, score in reading_scores.items():
+                scores_by_printing.setdefault(printing_id, []).append(score)
+
+        matches = []
+        for printing_id, scores in scores_by_printing.items():
+            score = max(scores) * (0.85 + 0.15 * len(scores) / len(readings))
+            if score >= config.NAME_MATCH_MIN_COMBINED_SCORE:
+                matches.append((printing_id, score))
+        return sorted(matches, key=lambda item: (-item[1], item[0]))
+
+    def identify_names(self, card_image):
+        """Return printing IDs ranked by name similarity and OCR agreement."""
+        matches = self.rank_readings(read_titles(card_image), self.names)
+        if matches or not all(self.split_names):
+            return matches
+
+        split_matches = {}
+        single_title_matches = {}
+        for rotation in (cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE):
+            rotated = cv2.rotate(card_image, rotation)
+            readings = [read_titles(rotated, region) for region in config.SPLIT_NAME_OCR_REGIONS]
+            left, right = [
+                dict(self.rank_readings(texts, names))
+                for texts, names in zip(readings, self.split_names)
+            ]
+            for printing_id in left.keys() & right.keys():
+                score = min(left[printing_id], right[printing_id])
+                split_matches[printing_id] = max(split_matches.get(printing_id, 0), score)
+            for index, candidates in enumerate((left, right)):
+                other = (right, left)[index]
+                wrong_side = dict(self.rank_readings(readings[1 - index], self.split_names[index]))
+                for printing_id, score in candidates.items():
+                    if (score >= config.SPLIT_SINGLE_TITLE_MIN_SCORE
+                            and printing_id not in other and printing_id not in wrong_side):
+                        score *= config.SPLIT_SINGLE_TITLE_SCORE_FACTOR
+                        single_title_matches[printing_id] = max(
+                            single_title_matches.get(printing_id, 0), score
+                        )
+        results = split_matches or single_title_matches
+        return sorted(results.items(), key=lambda item: (-item[1], item[0]))
+
+    def identify(self, card_image):
+        return rank_printings(card_image, self.identify_names(card_image), self.database_path)
+
+    def summarize(self, matches, limit=3):
+        """Group printings by card name for display; no printing is selected."""
+        groups = {}
+        for printing_id, score in matches:
+            name = self.printing_names[printing_id]
+            if name not in groups:
+                groups[name] = [score, 0]
+            groups[name][1] += 1
+        return [(name, *values) for name, values in list(groups.items())[:limit]]
+
+
+_identifier = None
+
+
+def get_identifier():
+    global _identifier
+    if _identifier is None:
+        _identifier = MagicIdentifier(config.DATABASE_PATH)
+    return _identifier
+
+
+def identify(card_image):
+    return get_identifier().identify(card_image)
