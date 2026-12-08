@@ -38,7 +38,7 @@ def tesseract_path():
     )
 
 
-def read_titles(card_image, region_coordinates=None):
+def read_titles(card_image, region_coordinates=None, contrast_only=False):
     if card_image is None or card_image.size == 0:
         raise ValueError("The card image is empty.")
     height, width = card_image.shape[:2]
@@ -54,18 +54,23 @@ def read_titles(card_image, region_coordinates=None):
         gray, None, fx=config.NAME_OCR_SCALE, fy=config.NAME_OCR_SCALE,
         interpolation=cv2.INTER_CUBIC,
     )
-    sharpened = cv2.addWeighted(
-        scaled, 2.0, cv2.GaussianBlur(scaled, (0, 0), 1.0), -1.0, 0
-    )
-    _, thresholded = cv2.threshold(
-        scaled, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
-    )
-    contrast = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(scaled)
+    if contrast_only:
+        images = [cv2.createCLAHE(clipLimit=limit, tileGridSize=(8, 8)).apply(scaled)
+                  for limit in (3.0, 5.0)]
+    else:
+        sharpened = cv2.addWeighted(
+            scaled, 2.0, cv2.GaussianBlur(scaled, (0, 0), 1.0), -1.0, 0
+        )
+        _, thresholded = cv2.threshold(
+            scaled, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
+        )
+        contrast = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(scaled)
+        images = (scaled, sharpened, thresholded, contrast)
     pytesseract.pytesseract.tesseract_cmd = tesseract_path()
     try:
         return [
             pytesseract.image_to_string(image, lang="eng", config="--psm 7").strip()
-            for image in (scaled, sharpened, thresholded, contrast)
+            for image in images
         ]
     except pytesseract.TesseractError as error:
         raise RuntimeError(f"Tesseract OCR failed: {error}") from error
@@ -196,6 +201,24 @@ class MagicIdentifier:
         results = split_matches or single_title_matches
         return sorted(results.items(), key=lambda item: (-item[1], item[0]))
 
+    def identify_dim_binder_names(self, card_image):
+        readings = []
+        for region in config.BINDER_DIM_TITLE_REGIONS:
+            readings.extend(read_titles(card_image, region, contrast_only=True))
+        matches = self.rank_readings(readings, self.names)
+        if not matches:
+            return []
+        name = self.printing_names[matches[0][0]]
+        agreeing = 0
+        for reading in readings:
+            individual = self.rank_readings([reading], self.names)
+            if individual and self.printing_names[individual[0][0]] == name:
+                agreeing += 1
+        if agreeing < 2:
+            return []
+        return [(card_id, score * config.BINDER_TITLE_SCORE_FACTOR)
+                for card_id, score in matches if self.printing_names[card_id] == name]
+
     def identify_from_rules(self, card_image):
         readings = read_rules(card_image)
         verbs = {
@@ -223,6 +246,12 @@ class MagicIdentifier:
 
     def identify(self, card_image, alternate_card_image=None):
         matches = self.identify_names(card_image)
+        if (alternate_card_image is not None
+                and (not matches or matches[0][1] < config.BINDER_WEAK_TITLE_THRESHOLD)):
+            dim_matches = self.identify_dim_binder_names(card_image)
+            if dim_matches and (not matches or dim_matches[0][1] > matches[0][1]):
+                print("Title read using enhanced binder contrast; confirm carefully.", flush=True)
+                matches = dim_matches
         if not matches and alternate_card_image is not None:
             matches = self.identify_names(alternate_card_image)
             if matches:

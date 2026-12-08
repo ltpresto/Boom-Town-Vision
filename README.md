@@ -152,6 +152,9 @@ different resolution.
   small gaps in the outline, including when artwork forms an inner rectangle.
   Keep the entire card in view. If it still struggles, tilt the light away from
   the sleeve and use a contrasting background.
+- Binder mode also tries lower-contrast outlines and, for weak title reads,
+  contrast-enhanced title OCR. Check the suggested card before confirming;
+  brighter, even lighting still helps.
 - Binder automatic advance is a visual heuristic: similar artwork may require
   **Space**, and reflections or movement may trigger a new scan of the same
   card. Check matches and use **U** to undo an unwanted addition. Use binder

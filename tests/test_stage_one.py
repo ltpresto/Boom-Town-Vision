@@ -106,6 +106,37 @@ class DetectionTests(unittest.TestCase):
         with patch("detection.cv2.Canny", return_value=edges):
             self.assertIsNone(detect_card(frame, centered=True))
 
+    def test_binder_finds_centered_low_contrast_card_at_multiple_resolutions(self):
+        frame = np.full((600, 800, 3), 10, dtype=np.uint8)
+        cv2.rectangle(frame, (300, 160), (500, 440), (45, 45, 45), -1)
+        self.assertIsNone(detect_card(frame))
+        for scale in (1, 2):
+            with self.subTest(scale=scale):
+                image = cv2.resize(frame, None, fx=scale, fy=scale)
+                corners = detect_card(image, centered=True)
+                self.assertIsNotNone(corners)
+                x, y, width, height = cv2.boundingRect(np.rint(corners / scale).astype(np.int32))
+                self.assertLess(abs(x - 300), 4)
+                self.assertLess(abs(y - 160), 4)
+                self.assertLess(abs(width - 201), 4)
+                self.assertLess(abs(height - 281), 4)
+
+    def test_binder_dim_fallback_prefers_outer_card_over_artwork(self):
+        frame = np.full((600, 800, 3), 10, dtype=np.uint8)
+        cv2.rectangle(frame, (300, 100), (500, 380), (45, 45, 45), -1)
+        cv2.rectangle(frame, (310, 175), (490, 305), (210, 210, 210), -1)
+        normal = detect_card(frame)
+        binder = detect_card(frame, centered=True)
+        self.assertLess(cv2.boundingRect(normal.astype(np.int32))[3], 150)
+        self.assertGreater(cv2.boundingRect(binder.astype(np.int32))[3], 270)
+
+    def test_binder_dim_fallback_ignores_off_center_and_landscape_shapes(self):
+        frame = np.full((600, 800, 3), 10, dtype=np.uint8)
+        cv2.rectangle(frame, (50, 100), (250, 380), (45, 45, 45), -1)
+        self.assertIsNone(detect_card(frame, centered=True))
+        cv2.rectangle(frame, (300, 225), (500, 365), (45, 45, 45), -1)
+        self.assertIsNone(detect_card(frame, centered=True))
+
     def test_binder_wider_crop_requires_room_in_frame(self):
         frame = np.zeros((600, 800, 3), dtype=np.uint8)
         corners = np.float32([[250, 80], [502, 80], [502, 432], [250, 432]])

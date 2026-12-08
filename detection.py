@@ -14,7 +14,8 @@ def order_corners(points):
     return np.roll(points, -np.argmin(points.sum(axis=1)), axis=0)
 
 
-def _find_card_corners(edges, minimum_area, enclosed_corners=None, target=None):
+def _find_card_corners(edges, minimum_area, enclosed_corners=None, target=None,
+                       portrait_only=False):
     contours, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
     for contour in sorted(contours, key=cv2.contourArea, reverse=True):
         area = cv2.contourArea(contour)
@@ -39,6 +40,8 @@ def _find_card_corners(edges, minimum_area, enclosed_corners=None, target=None):
         height = (sides[1] + sides[3]) / 2
         if min(width, height) <= 0:
             continue
+        if portrait_only and width > height:
+            continue
         ratio = min(width, height) / max(width, height)
         if abs(ratio - config.CARD_ASPECT_RATIO) <= config.ASPECT_TOLERANCE:
             return corners
@@ -55,11 +58,38 @@ def detect_card(frame, centered=False):
     corners = _find_card_corners(edges, minimum_area, target=target)
     closed_edges = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, np.ones((3, 3), dtype=np.uint8))
     closed_corners = _find_card_corners(closed_edges, minimum_area, corners, target)
-    if corners is None:
-        return closed_corners
-    if closed_corners is not None and cv2.contourArea(closed_corners) > cv2.contourArea(corners):
-        return closed_corners
+    if corners is None or (closed_corners is not None
+                           and cv2.contourArea(closed_corners) > cv2.contourArea(corners)):
+        corners = closed_corners
+    if centered:
+        if corners is None:
+            return _find_dim_binder_card(frame)
+        sides = np.linalg.norm(np.roll(corners, -1, axis=0) - corners, axis=1)
+        if sides[0] + sides[2] > sides[1] + sides[3]:
+            outer = _find_dim_binder_card(frame, corners)
+            if outer is not None and cv2.contourArea(outer) > cv2.contourArea(corners):
+                return outer
     return corners
+
+
+def _find_dim_binder_card(frame, enclosed_corners=None):
+    height, width = frame.shape[:2]
+    if width > config.BINDER_DETECTION_WIDTH:
+        reduced_width = config.BINDER_DETECTION_WIDTH
+        reduced_height = max(1, round(height * reduced_width / width))
+        frame = cv2.resize(frame, (reduced_width, reduced_height), interpolation=cv2.INTER_AREA)
+    scale = np.array([frame.shape[1] / width, frame.shape[0] / height], dtype=np.float32)
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    blurred = cv2.GaussianBlur(gray, (5, 5), 0)
+    edges = cv2.Canny(blurred, config.BINDER_CANNY_LOW, config.BINDER_CANNY_HIGH)
+    edges = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, np.ones((3, 3), dtype=np.uint8))
+    minimum_area = frame.shape[0] * frame.shape[1] * config.MIN_CARD_AREA_FRACTION
+    enclosed = enclosed_corners * scale if enclosed_corners is not None else None
+    corners = _find_card_corners(
+        edges, minimum_area, enclosed, (frame.shape[1] / 2, frame.shape[0] / 2),
+        portrait_only=True,
+    )
+    return None if corners is None else corners / scale
 
 
 def expanded_card_corners(frame, corners, margin):

@@ -141,6 +141,7 @@ class MagicIdentifierTests(unittest.TestCase):
         alternate = np.ones_like(self.image)
         with patch.object(self.identifier, "identify_names",
                           side_effect=[[], [("murder-1", 1.0)]]), \
+             patch.object(self.identifier, "identify_dim_binder_names", return_value=[]), \
              patch("printing_identifier.read_collector_text", return_value=["TST 1"]):
             matches = self.identifier.identify(self.image, alternate)
         self.assertEqual(matches[0][0], "murder-1")
@@ -153,6 +154,20 @@ class MagicIdentifierTests(unittest.TestCase):
              patch("magic_identifier.rank_printings", side_effect=lambda image, matches, path: matches):
             self.assertEqual(self.identifier.identify(self.image, alternate), [("other", 1.0)])
         identify_names.assert_called_once()
+
+    def test_dim_binder_title_can_replace_a_weak_name_but_requires_confirmation(self):
+        alternate = np.ones_like(self.image)
+        with patch.object(self.identifier, "identify_names", return_value=[("other", 0.6)]), \
+             patch("magic_identifier.read_titles", side_effect=[["Murder", "Murder"], ["", ""]]), \
+             patch("magic_identifier.rank_printings", side_effect=lambda image, matches, path: matches):
+            matches = self.identifier.identify(self.image, alternate)
+        self.assertIn(matches[0][0], {"murder-1", "murder-2"})
+        self.assertLess(matches[0][1], config.AUTO_LOG_CONFIDENCE)
+
+    def test_dim_binder_title_requires_agreement(self):
+        with patch("magic_identifier.read_titles",
+                   side_effect=[["Murder", "Other Card"], ["", ""]]):
+            self.assertEqual(self.identifier.identify_dim_binder_names(self.image), [])
 
     def test_rules_fallback_does_not_auto_log_even_with_collector_match(self):
         readings = ["Murder deals damage."] * 2
