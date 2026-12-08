@@ -105,6 +105,11 @@ logs scans to a local collection after an automatic or manual match.
 ### Scanner keys
 
 - **1**, **2**, or **3**: select a candidate; **Enter** selects the first.
+- **4**: when prompted during confirmation, browse all English reference
+  printings of the top suggestion. Use **P** and **N** for pages, **1-3**
+  (or **Enter**) to select from the current page, and **4** or **Esc** to
+  return to the original suggestions. Printings not scored by the scanner
+  are labeled "Not compared." Foil selection and undo work as usual.
 - **S**: skip a pending match without adding it.
 - **F**: toggle nonfoil/foil before scanning or confirming. After a scan, while
   the card is still in view, it changes only that scan's finish. New holds

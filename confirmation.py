@@ -67,7 +67,7 @@ def draw_candidates(matches, details, previews, width):
         lines = [
             fit_text(f"{index + 1}: {name}", 18, column_width - 16),
             f"{card['set_code'].upper()} #{card['collector_number']}",
-            f"Score: {score:.0%}",
+            f"Score: {score:.0%}" if score is not None else "Not compared",
         ]
         for line_index, text in enumerate(lines):
             labels.append((text, (x + 8, 155 + line_index * 23), 18, (255, 255, 255), 0))

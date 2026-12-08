@@ -10,9 +10,56 @@ import numpy as np
 import camera as camera_module
 import main
 from database import open_database
+from printing_identifier import reference_details_from_connection
 
 
 class CameraWorkflowTests(unittest.TestCase):
+    def test_scanner_selects_printing_from_second_page(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "collection.db"
+            with closing(open_database(path)) as connection:
+                with connection:
+                    for number, card_id in enumerate(("one", "two", "three", "four", "five", "six"), 1):
+                        connection.execute(
+                            "INSERT INTO reference_cards (scryfall_id, name, set_code, set_name, "
+                            "collector_number, lang, finishes, frame_effects, promo, layout, "
+                            "image_uris, card_faces) VALUES (?, 'Example Card', 'tst', 'Test', ?, "
+                            "'en', '[]', '[]', 0, 'normal', '{}', '[]')",
+                            (card_id, str(number)),
+                        )
+                details = reference_details_from_connection(connection, ["one", "two", "three"])
+            frame = np.zeros((100, 100, 3), dtype=np.uint8)
+            corners = np.array([[10, 10], [80, 10], [80, 90], [10, 90]], dtype=np.float32)
+            device, tracker = MagicMock(), MagicMock()
+            device.read.return_value = (True, frame)
+            tracker.captured = True
+            tracker.update.side_effect = [True, False, False, False, False]
+            with patch.object(main, "get_identifier"), \
+                 patch.object(main, "open_database", side_effect=lambda: open_database(path)), \
+                 patch.object(main, "open_camera", return_value=device), \
+                 patch.object(main, "SteadyTracker", return_value=tracker), \
+                 patch.object(main, "detect_card", return_value=corners), \
+                 patch.object(main, "flatten_card", return_value=frame), \
+                 patch.object(main, "save_capture", return_value=Path("capture.png")), \
+                 patch.object(main, "identify", return_value=[("one", 0.6), ("two", 0.5), ("three", 0.4)]), \
+                 patch.object(main, "reference_details", return_value=details), \
+                 patch.object(main, "load_previews", side_effect=lambda candidates, details: [[] for _ in candidates]), \
+                 patch.object(main, "draw_frame", return_value=frame), \
+                 patch.object(main.config, "PROCESS_FPS", 1000000000), \
+                 patch.object(main.cv2, "imshow"), \
+                 patch.object(main.cv2, "waitKey", side_effect=[
+                     255, 255, ord("4"), 255, ord("n"), 255, ord("1"), ord("q")
+                 ]), \
+                 patch.object(main.cv2, "getWindowProperty", return_value=1), \
+                 patch.object(main.cv2, "destroyAllWindows"):
+                main.run()
+            with closing(open_database(path)) as connection:
+                self.assertEqual(
+                    connection.execute("SELECT scryfall_id, quantity FROM collection").fetchall(),
+                    [("four", 1)],
+                )
+            device.release.assert_called_once()
+
     def test_scanner_closes_camera_when_update_starts(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "collection.db"

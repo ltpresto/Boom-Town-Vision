@@ -69,6 +69,8 @@ class CollectionWorkflowTests(unittest.TestCase):
         workflow = ScanWorkflow(self.connection)
         workflow.process([("one", 0.6), ("two", 0.5)], self.details)
         self.assertEqual(self.entries(), [])
+        self.assertFalse(workflow.printings)
+        self.assertFalse(workflow.show_printings())
         workflow.skip()
         self.assertEqual(self.entries(), [])
         workflow.process([("one", 0.6), ("two", 0.5)], self.details)
@@ -77,6 +79,72 @@ class CollectionWorkflowTests(unittest.TestCase):
         self.assertEqual(self.entries(), [("two", "foil", 1)])
         workflow.undo()
         self.assertEqual(self.entries(), [])
+
+    def test_browse_all_printings_and_select_an_unranked_page(self):
+        with self.connection:
+            for index in range(3, 8):
+                self.connection.execute(
+                    "INSERT INTO reference_cards (scryfall_id, name, set_code, set_name, "
+                    "collector_number, lang, finishes, frame_effects, promo, layout, "
+                    "image_uris, card_faces) VALUES (?, 'First Card', 'tst', 'Test Set', ?, "
+                    "'en', '[]', '[]', 0, 'normal', '{}', '[]')",
+                    (f"extra-{index}", str(index)),
+                )
+        workflow = ScanWorkflow(self.connection)
+        workflow.process([("one", 0.6), ("two", 0.55), ("extra-4", 0.5)], self.details.copy())
+        self.assertEqual(workflow.pending, [("one", 0.6), ("two", 0.55), ("extra-4", 0.5)])
+        self.assertEqual(len(workflow.printings), 6)
+        self.assertNotIn("two", [card_id for card_id, _ in workflow.printings])
+        self.assertTrue(workflow.show_printings())
+        self.assertEqual(workflow.displayed_candidates[:2], [("one", 0.6), ("extra-4", 0.5)])
+        self.assertTrue(workflow.move_printings(1))
+        page = workflow.displayed_candidates
+        self.assertTrue(all(score is None for _, score in page))
+        self.assertFalse(workflow.move_printings(1))
+        chosen = page[0][0]
+        workflow.toggle_finish(hold_present=True)
+        workflow.select(0, hold_present=True)
+        self.assertEqual(self.entries(), [(chosen, "foil", 1)])
+        self.assertEqual(workflow.pending, [])
+        self.assertFalse(workflow.browsing_printings)
+        workflow.undo()
+        self.assertEqual(self.entries(), [])
+
+    def test_browse_can_return_or_skip_without_logging(self):
+        with self.connection:
+            for index in range(3):
+                self.connection.execute(
+                    "INSERT INTO reference_cards (scryfall_id, name, set_code, set_name, "
+                    "collector_number, lang, finishes, frame_effects, promo, layout, "
+                    "image_uris, card_faces) VALUES (?, 'First Card', 'tst', 'Test', '1', "
+                    "'en', '[]', '[]', 0, 'normal', '{}', '[]')",
+                    (f"extra-{index}",),
+                )
+        workflow = ScanWorkflow(self.connection)
+        workflow.process([("one", 0.6), ("two", 0.5)], self.details.copy())
+        self.assertTrue(workflow.show_printings())
+        workflow.show_top_candidates()
+        self.assertEqual(workflow.displayed_candidates, workflow.pending)
+        self.assertTrue(workflow.show_printings())
+        workflow.skip()
+        self.assertEqual(self.entries(), [])
+        self.assertEqual(workflow.printings, [])
+        self.assertFalse(workflow.browsing_printings)
+
+    def test_multiple_printings_do_not_prevent_automatic_logging(self):
+        with self.connection:
+            for index in range(3):
+                self.connection.execute(
+                    "INSERT INTO reference_cards (scryfall_id, name, set_code, set_name, "
+                    "collector_number, lang, finishes, frame_effects, promo, layout, "
+                    "image_uris, card_faces) VALUES (?, 'First Card', 'tst', 'Test', '1', "
+                    "'en', '[]', '[]', 0, 'normal', '{}', '[]')",
+                    (f"extra-{index}",),
+                )
+        workflow = ScanWorkflow(self.connection)
+        workflow.process([("one", 0.93), ("two", 0.45)], self.details.copy())
+        self.assertEqual(self.entries(), [("one", "nonfoil", 1)])
+        self.assertFalse(workflow.pending)
 
     def test_high_confidence_logs_once_but_ties_require_confirmation(self):
         workflow = ScanWorkflow(self.connection)

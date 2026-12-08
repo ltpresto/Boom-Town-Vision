@@ -5,6 +5,10 @@ import time
 
 import config
 from database import add_scan, change_scan_finish, undo_scan
+from printing_identifier import reference_details_from_connection
+
+
+PRINTINGS_PER_PAGE = 3
 
 
 class ScanWorkflow:
@@ -12,6 +16,9 @@ class ScanWorkflow:
         self.connection = connection
         self.finish = "nonfoil"
         self.pending = []
+        self.printings = []
+        self.printings_page = 0
+        self.browsing_printings = False
         self.details = {}
         self.history = []
         self.hold_scan = None
@@ -37,21 +44,85 @@ class ScanWorkflow:
             return
         if any(not math.isfinite(score) or not 0 <= score <= 1 for _, score in matches):
             raise ValueError("Identifier returned an invalid confidence score.")
-        self.details = details
+        self.details = dict(details)
         top_id, top_score = matches[0]
         margin = top_score - matches[1][1] if len(matches) > 1 else 1.0
         if top_score > config.AUTO_LOG_CONFIDENCE and margin >= config.AUTO_LOG_MIN_MARGIN:
             self._log(top_id, hold_present=True)
         else:
             self.pending = matches[:3]
-            self.status = "Needs confirmation: choose 1, 2, 3 or skip"
+            self._prepare_printings(matches)
+            self._top_candidates_status()
             print("Confirmation needed; no card has been added.", flush=True)
+
+    def _prepare_printings(self, matches):
+        name = self.details[self.pending[0][0]]["name"]
+        rows = self.connection.execute(
+            "SELECT scryfall_id FROM reference_cards "
+            "WHERE game='magic' AND lang='en' AND name=? "
+            "ORDER BY set_name COLLATE NOCASE, collector_number, scryfall_id",
+            (name,),
+        ).fetchall()
+        ids = [row[0] for row in rows]
+        if len(ids) <= PRINTINGS_PER_PAGE:
+            return
+        available = set(ids)
+        ranked = [(card_id, score) for card_id, score in matches if card_id in available]
+        ranked_ids = {card_id for card_id, _ in ranked}
+        self.printings = ranked + [(card_id, None) for card_id in ids if card_id not in ranked_ids]
+        missing = [card_id for card_id in ids if card_id not in self.details]
+        self.details.update(reference_details_from_connection(self.connection, missing))
+
+    @property
+    def displayed_candidates(self):
+        if not self.browsing_printings:
+            return self.pending
+        start = self.printings_page * PRINTINGS_PER_PAGE
+        return self.printings[start:start + PRINTINGS_PER_PAGE]
+
+    def show_printings(self):
+        if not self.printings:
+            return False
+        self.browsing_printings = True
+        self.printings_page = 0
+        self._printing_status()
+        return True
+
+    def move_printings(self, delta):
+        pages = (len(self.printings) + PRINTINGS_PER_PAGE - 1) // PRINTINGS_PER_PAGE
+        new_page = max(0, min(pages - 1, self.printings_page + delta))
+        if new_page == self.printings_page:
+            return False
+        self.printings_page = new_page
+        self._printing_status()
+        return True
+
+    def _printing_status(self):
+        pages = (len(self.printings) + PRINTINGS_PER_PAGE - 1) // PRINTINGS_PER_PAGE
+        name = self.details[self.pending[0][0]]["name"]
+        self.status = f"Printings {self.printings_page + 1}/{pages}: {name}"
+
+    def show_top_candidates(self):
+        self.browsing_printings = False
+        self._top_candidates_status()
+
+    def _top_candidates_status(self):
+        if self.printings:
+            self.status = "Needs confirmation: choose 1-3, press 4 for all printings, or skip"
+        else:
+            self.status = "Needs confirmation: choose 1, 2, 3 or skip"
+
+    def _clear_confirmation(self):
+        self.pending = []
+        self.printings = []
+        self.printings_page = 0
+        self.browsing_printings = False
 
     def _log(self, card_id, hold_present):
         scan = add_scan(self.connection, card_id, self.finish)
         self.history.append((scan, self.details[card_id]))
         self.hold_scan = scan if hold_present else None
-        self.pending = []
+        self._clear_confirmation()
         card = self.details[card_id]
         self.status = (
             f"Added: {card['name']} {card['set_code'].upper()} "
@@ -63,14 +134,15 @@ class ScanWorkflow:
             self.finish = "nonfoil"
 
     def select(self, index, hold_present):
-        if not self.pending or index >= len(self.pending) or index < 0:
+        candidates = self.displayed_candidates
+        if not candidates or index >= len(candidates) or index < 0:
             self.status = "No candidate at that number"
             return
-        self._log(self.pending[index][0], hold_present)
+        self._log(candidates[index][0], hold_present)
 
     def skip(self, hold_present=False):
         if self.pending:
-            self.pending = []
+            self._clear_confirmation()
             self.status = "Skipped - nothing added"
             self.flash_until = 0.0
             if not hold_present:

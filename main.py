@@ -46,7 +46,12 @@ def draw_frame(frame, corners, workflow, previews):
     status = fit_text(workflow.status, 22, width - 24)
     color = (0, 255, 0) if time.monotonic() < workflow.flash_until else (255, 255, 255)
     if workflow.pending:
-        controls = f"1-3/Enter: choose | S: skip | F: foil | U: undo | M: menu | Q: quit | {workflow.finish}"
+        if workflow.browsing_printings:
+            controls = f"1-3: choose | P/N: pages | 4/Esc: back | S: skip | F: foil | U: undo | M: menu | Q: quit | {workflow.finish}"
+        elif workflow.printings:
+            controls = f"1-3/Enter: choose | 4: all printings | S: skip | F: foil | U: undo | M: menu | Q: quit | {workflow.finish}"
+        else:
+            controls = f"1-3/Enter: choose | S: skip | F: foil | U: undo | M: menu | Q: quit | {workflow.finish}"
     else:
         controls = f"F: foil | U: undo | M: menu | K: camera | B: update | Q: quit | {workflow.finish}"
     display = draw_text(display, [
@@ -54,9 +59,16 @@ def draw_frame(frame, corners, workflow, previews):
         (controls, (12, 32), 19, (255, 255, 255), 2),
     ])
     if workflow.pending:
-        panel = draw_candidates(workflow.pending, workflow.details, previews, width)
+        panel = draw_candidates(workflow.displayed_candidates, workflow.details, previews, width)
         display = np.concatenate((display, panel), axis=0)
     return display
+
+
+def load_candidate_previews(frame, corners, workflow):
+    candidates = workflow.displayed_candidates
+    cv2.imshow(WINDOW, draw_frame(frame, corners, workflow, [[] for _ in candidates]))
+    cv2.waitKey(1)
+    return load_previews(candidates, workflow.details)
 
 
 def run():
@@ -123,11 +135,7 @@ def run():
                                 )
                             workflow.process(matches, details)
                             if workflow.pending:
-                                cv2.imshow(WINDOW, draw_frame(
-                                    frame, corners, workflow, [[] for _ in workflow.pending]
-                                ))
-                                cv2.waitKey(1)
-                                previews = load_previews(workflow.pending, details)
+                                previews = load_candidate_previews(frame, corners, workflow)
                         elif not tracker.captured:
                             if was_captured:
                                 workflow.release_hold()
@@ -136,6 +144,10 @@ def run():
                 cv2.imshow(WINDOW, draw_frame(frame, corners, workflow, previews))
                 key = cv2.waitKey(1) & 0xFF
                 hold_present = tracker.captured and corners is not None
+                if key == 27 and workflow.browsing_printings:
+                    workflow.show_top_candidates()
+                    previews = load_candidate_previews(frame, corners, workflow)
+                    continue
                 if key in (ord("q"), ord("Q"), 27):
                     break
                 if key in (ord("b"), ord("B")):
@@ -176,6 +188,16 @@ def run():
                     workflow.skip(hold_present)
                     if not workflow.pending:
                         previews = []
+                elif workflow.pending and key == ord("4"):
+                    if workflow.browsing_printings:
+                        workflow.show_top_candidates()
+                        previews = load_candidate_previews(frame, corners, workflow)
+                    elif workflow.show_printings():
+                        previews = load_candidate_previews(frame, corners, workflow)
+                elif workflow.browsing_printings and key in (ord("p"), ord("P"), ord("n"), ord("N")):
+                    delta = -1 if key in (ord("p"), ord("P")) else 1
+                    if workflow.move_printings(delta):
+                        previews = load_candidate_previews(frame, corners, workflow)
                 elif workflow.pending and key in (ord("1"), ord("2"), ord("3"), 13):
                     workflow.select(0 if key == 13 else key - ord("1"), hold_present)
                     if not workflow.pending:

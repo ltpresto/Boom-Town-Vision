@@ -39,6 +39,12 @@ class ConfirmationTests(unittest.TestCase):
         self.assertEqual(draw_candidates(self.matches, self.details, previews, 800).shape,
                          (235, 800, 3))
 
+    def test_unranked_printing_is_shown_as_not_compared(self):
+        matches = [("one", None)]
+        with patch("confirmation.draw_text", side_effect=lambda image, labels: image) as draw:
+            draw_candidates(matches, self.details, [[]], 800)
+        self.assertIn("Not compared", [label[0] for label in draw.call_args.args[1]])
+
 
 if __name__ == "__main__":
     unittest.main()

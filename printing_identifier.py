@@ -63,44 +63,48 @@ def matches_collector_text(readings, set_code, collector_number):
 
 
 def reference_details(database_path, ids):
-    details = {}
     with closing(sqlite3.connect(database_path)) as connection:
-        for start in range(0, len(ids), 500):
-            batch = ids[start:start + 500]
-            placeholders = ",".join("?" for _ in batch)
-            rows = connection.execute(
-                "SELECT scryfall_id, name, set_code, set_name, collector_number, "
-                "layout, art_image_url, normal_image_url, card_faces FROM reference_cards "
-                f"WHERE game = 'magic' AND scryfall_id IN ({placeholders})",
-                batch,
+        return reference_details_from_connection(connection, ids)
+
+
+def reference_details_from_connection(connection, ids):
+    details = {}
+    for start in range(0, len(ids), 500):
+        batch = ids[start:start + 500]
+        placeholders = ",".join("?" for _ in batch)
+        rows = connection.execute(
+            "SELECT scryfall_id, name, set_code, set_name, collector_number, "
+            "layout, art_image_url, normal_image_url, card_faces FROM reference_cards "
+            f"WHERE game = 'magic' AND scryfall_id IN ({placeholders})",
+            batch,
+        )
+        for card_id, name, set_code, set_name, number, layout, art, normal, faces in rows:
+            faces = json.loads(faces)
+            urls = [art] if art else []
+            urls.extend(
+                face.get("image_uris", {}).get("art_crop")
+                for face in faces
+                if face.get("image_uris", {}).get("art_crop")
             )
-            for card_id, name, set_code, set_name, number, layout, art, normal, faces in rows:
-                faces = json.loads(faces)
-                urls = [art] if art else []
-                urls.extend(
-                    face.get("image_uris", {}).get("art_crop")
-                    for face in faces
-                    if face.get("image_uris", {}).get("art_crop")
-                )
-                normal_urls = [normal] if normal else []
-                normal_urls.extend(
-                    face.get("image_uris", {}).get("normal")
-                    for face in faces
-                    if face.get("image_uris", {}).get("normal")
-                )
-                image_pairs = []
-                if art:
-                    image_pairs.append((art, normal))
-                for face in faces:
-                    face_images = face.get("image_uris", {})
-                    if face_images.get("art_crop"):
-                        image_pairs.append((face_images["art_crop"], face_images.get("normal")))
-                details[card_id] = {
-                    "name": name, "set_code": set_code, "set_name": set_name,
-                    "collector_number": number, "layout": layout, "art_urls": urls,
-                    "normal_urls": normal_urls,
-                    "image_pairs": image_pairs,
-                }
+            normal_urls = [normal] if normal else []
+            normal_urls.extend(
+                face.get("image_uris", {}).get("normal")
+                for face in faces
+                if face.get("image_uris", {}).get("normal")
+            )
+            image_pairs = []
+            if art:
+                image_pairs.append((art, normal))
+            for face in faces:
+                face_images = face.get("image_uris", {})
+                if face_images.get("art_crop"):
+                    image_pairs.append((face_images["art_crop"], face_images.get("normal")))
+            details[card_id] = {
+                "name": name, "set_code": set_code, "set_name": set_name,
+                "collector_number": number, "layout": layout, "art_urls": urls,
+                "normal_urls": normal_urls,
+                "image_pairs": image_pairs,
+            }
     missing = set(ids) - details.keys()
     if missing:
         raise RuntimeError(f"{len(missing)} candidate printing(s) missing from the reference database.")
