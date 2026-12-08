@@ -14,14 +14,8 @@ def order_corners(points):
     return np.roll(points, -np.argmin(points.sum(axis=1)), axis=0)
 
 
-def detect_card(frame):
-    """Return the largest plausible card quadrilateral, or None."""
-    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-    blurred = cv2.GaussianBlur(gray, (5, 5), 0)
-    edges = cv2.Canny(blurred, config.CANNY_LOW, config.CANNY_HIGH)
+def _find_card_corners(edges, minimum_area):
     contours, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
-    minimum_area = frame.shape[0] * frame.shape[1] * config.MIN_CARD_AREA_FRACTION
-
     for contour in sorted(contours, key=cv2.contourArea, reverse=True):
         area = cv2.contourArea(contour)
         if area < minimum_area:
@@ -42,6 +36,19 @@ def detect_card(frame):
         if abs(ratio - config.CARD_ASPECT_RATIO) <= config.ASPECT_TOLERANCE:
             return corners
     return None
+
+
+def detect_card(frame):
+    """Return the largest plausible card quadrilateral, or None."""
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    blurred = cv2.GaussianBlur(gray, (5, 5), 0)
+    edges = cv2.Canny(blurred, config.CANNY_LOW, config.CANNY_HIGH)
+    minimum_area = frame.shape[0] * frame.shape[1] * config.MIN_CARD_AREA_FRACTION
+    corners = _find_card_corners(edges, minimum_area)
+    if corners is not None:
+        return corners
+    closed_edges = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, np.ones((3, 3), dtype=np.uint8))
+    return _find_card_corners(closed_edges, minimum_area)
 
 
 def flatten_card(frame, corners):
