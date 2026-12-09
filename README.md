@@ -133,11 +133,12 @@ logs scans to a local collection after an automatic or manual match.
   The selected mode is remembered. In either binder mode, center one whole
   card under the cross and keep it steady. In manual mode, press **Space**
   for each card. In automatic mode, move to the next card and hold steady;
-  the scanner compares the artwork before rearming. Press **Space** to
-  rescan, including when two cards have the same or similar artwork. Finish
-  or skip any pending confirmation before scanning another card or changing
-  modes. If the title is unreadable, binder mode also tries a slightly wider
-  crop when it fits in the frame; matches from that fallback need confirmation.
+  the scanner compares artwork and tracks page movement before rearming.
+  Press **Space** to rescan if automatic advance cannot distinguish cards.
+  Finish or skip any pending confirmation before scanning another card or
+  changing modes. If the title is unreadable, binder mode also tries a slightly
+  wider crop when it fits in the frame; matches from that fallback need
+  confirmation.
 - **Q** or **Esc**: quit.
 
 The window displays the detection status; the terminal prints each saved file's
@@ -152,13 +153,16 @@ different resolution.
   small gaps in the outline, including when artwork forms an inner rectangle.
   Keep the entire card in view. If it still struggles, tilt the light away from
   the sleeve and use a contrasting background.
+- Full-art basic lands can also be suggested from their basic land type line
+  when the title is unclear. These suggestions require confirmation. Other
+  full-art cards still need a readable title or rules text.
 - Binder mode also tries lower-contrast outlines and, for weak title reads,
   contrast-enhanced title OCR. Check the suggested card before confirming;
   brighter, even lighting still helps.
 - Binder automatic advance is a visual heuristic: similar artwork may require
-  **Space**, and reflections or movement may trigger a new scan of the same
-  card. Check matches and use **U** to undo an unwanted addition. Use binder
-  manual mode for more control.
+  **Space** if page movement cannot be tracked, and reflections or movement
+  may trigger a new scan of the same card. Check matches and use **U** to undo
+  an unwanted addition. Use binder manual mode for more control.
 - If the wrong camera opens, press **K** to try another camera number. If the
   saved camera is unavailable at startup, the selector opens automatically.
   Camera numbers can change when devices are connected or disconnected; close
@@ -206,6 +210,9 @@ Remove the card to try another.
 If the usual title area cannot be read, it also tries a lower title position,
 which can help when a sleeve shifts the card within the detected outline. Those
 suggestions have reduced confidence and should be checked carefully.
+For the five named basic lands, weak or missing title matches can also be
+replaced by agreeing readings of the basic land type line. This suggestion
+requires confirmation, even when the collector number appears to match.
 
 The scanner matches double-faced and split card face names against their parent
 printings. If the standard title cannot be read, it also checks both sideways

@@ -6,6 +6,7 @@ import imagehash
 import numpy as np
 
 import config
+import detection
 from detection import detect_card, expanded_card_corners, flatten_card
 from tracker import BinderTracker, SteadyTracker
 
@@ -76,6 +77,38 @@ class DetectionTests(unittest.TestCase):
         frame = np.zeros((600, 800, 3), dtype=np.uint8)
         cv2.rectangle(frame, (100, 100), (700, 200), (255, 255, 255), -1)
         self.assertIsNone(detect_card(frame))
+
+    def test_normal_reduced_resolution_fallback_recovers_card_and_rejects_other_shapes(self):
+        original_find = detection._find_card_corners
+
+        def find_only_at_reduced_resolution(edges, *args, **kwargs):
+            if edges.shape[1] > config.DETECTION_FALLBACK_WIDTH:
+                return None
+            return original_find(edges, *args, **kwargs)
+
+        for rectangle, expected in [(((500, 160), (1004, 864)), True),
+                                    (((200, 200), (1400, 400)), False)]:
+            with self.subTest(rectangle=rectangle):
+                frame = np.zeros((1200, 1600, 3), dtype=np.uint8)
+                cv2.rectangle(frame, *rectangle, (255, 255, 255), -1)
+                with patch("detection._find_card_corners", side_effect=find_only_at_reduced_resolution):
+                    corners = detect_card(frame)
+                if expected:
+                    self.assertIsNotNone(corners)
+                    x, y, width, height = cv2.boundingRect(corners.astype(np.int32))
+                    self.assertLess(abs(x - 500), 8)
+                    self.assertLess(abs(y - 160), 8)
+                    self.assertLess(abs(width - 505), 8)
+                    self.assertLess(abs(height - 705), 8)
+                else:
+                    self.assertIsNone(corners)
+
+    def test_normal_detection_does_not_use_fallback_when_card_found(self):
+        frame = np.zeros((1200, 1600, 3), dtype=np.uint8)
+        cv2.rectangle(frame, (500, 160), (1004, 864), (255, 255, 255), -1)
+        with patch("detection._find_reduced_card") as fallback:
+            self.assertIsNotNone(detect_card(frame))
+        fallback.assert_not_called()
 
     def test_detects_smaller_card(self):
         frame = np.zeros((600, 800, 3), dtype=np.uint8)
@@ -245,6 +278,54 @@ class BinderTrackerTests(unittest.TestCase):
         self.assertFalse(tracker.update(self.corners, bright.shape, 3, bright))
         self.assertFalse(tracker.update(self.corners, second.shape, 4, second))
         self.assertTrue(tracker.update(self.corners, second.shape, 5, second))
+
+    def test_auto_scans_identical_copies_after_tracking_page_movement(self):
+        rng = np.random.default_rng(42)
+        page = rng.integers(15, 100, (600, 1100, 3), dtype=np.uint8)
+        card = rng.integers(50, 230, (280, 200, 3), dtype=np.uint8)
+        page[160:440, 300:500] = card
+        page[160:440, 550:750] = card
+        corners = np.float32([[300, 160], [499, 160], [499, 439], [300, 439]])
+        frame = page[:, :800].copy()
+        tracker = BinderTracker(automatic=True)
+        self.assertFalse(tracker.update(corners, frame.shape, 0, frame))
+        self.assertTrue(tracker.update(corners, frame.shape, 1, frame))
+        self.assertFalse(tracker.update(corners, frame.shape, 2, frame))
+        for index, offset in enumerate(range(25, 251, 25)):
+            frame = page[:, offset:offset + 800].copy()
+            self.assertFalse(tracker.update(None, frame.shape, 2.2 + index * 0.2, frame))
+        self.assertFalse(tracker.update(corners, frame.shape, 5, frame, allow_capture=False))
+        self.assertFalse(tracker.update(corners, frame.shape, 6, frame, allow_capture=False))
+        self.assertTrue(tracker.update(corners, frame.shape, 7, frame))
+        self.assertFalse(tracker.update(corners, frame.shape, 8, frame))
+
+    def test_auto_does_not_rescan_same_card_after_panning_back(self):
+        rng = np.random.default_rng(21)
+        page = rng.integers(15, 200, (600, 1100, 3), dtype=np.uint8)
+        corners = np.float32([[300, 160], [499, 160], [499, 439], [300, 439]])
+        frame = page[:, :800].copy()
+        tracker = BinderTracker(automatic=True)
+        self.assertFalse(tracker.update(corners, frame.shape, 0, frame))
+        self.assertTrue(tracker.update(corners, frame.shape, 1, frame))
+        positions = list(range(25, 201, 25)) + list(range(175, -1, -25))
+        for index, offset in enumerate(positions):
+            frame = page[:, offset:offset + 800].copy()
+            self.assertFalse(tracker.update(None, frame.shape, 1.2 + index * 0.2, frame))
+        self.assertFalse(tracker.update(corners, frame.shape, 6, frame))
+        self.assertFalse(tracker.update(corners, frame.shape, 7, frame))
+
+    def test_lost_page_motion_requires_space_for_identical_card(self):
+        tracker = BinderTracker(automatic=True)
+        with patch("tracker._binder_art_hash", return_value=self.first):
+            self.assertFalse(self.update(tracker, 0))
+            self.assertTrue(self.update(tracker, 1))
+            self.assertFalse(self.update(tracker, 2, corners=False))
+            self.assertFalse(self.update(tracker, 3, corners=False))
+            self.assertFalse(self.update(tracker, 4))
+            self.assertFalse(self.update(tracker, 5))
+            tracker.arm()
+            self.assertFalse(self.update(tracker, 6))
+            self.assertTrue(self.update(tracker, 7))
 
 
 if __name__ == "__main__":

@@ -38,7 +38,7 @@ def tesseract_path():
     )
 
 
-def read_titles(card_image, region_coordinates=None, contrast_only=False):
+def read_titles(card_image, region_coordinates=None, contrast_only=False, scale=None):
     if card_image is None or card_image.size == 0:
         raise ValueError("The card image is empty.")
     height, width = card_image.shape[:2]
@@ -50,8 +50,10 @@ def read_titles(card_image, region_coordinates=None, contrast_only=False):
     if region.size == 0:
         raise ValueError("The configured title region is empty.")
     gray = cv2.cvtColor(region, cv2.COLOR_BGR2GRAY)
+    if scale is None:
+        scale = config.NAME_OCR_SCALE
     scaled = cv2.resize(
-        gray, None, fx=config.NAME_OCR_SCALE, fy=config.NAME_OCR_SCALE,
+        gray, None, fx=scale, fy=scale,
         interpolation=cv2.INTER_CUBIC,
     )
     if contrast_only:
@@ -219,6 +221,41 @@ class MagicIdentifier:
         return [(card_id, score * config.BINDER_TITLE_SCORE_FACTOR)
                 for card_id, score in matches if self.printing_names[card_id] == name]
 
+    def identify_basic_land_type(self, card_image):
+        readings = []
+        for scale in (1, 3):
+            readings.extend(read_titles(
+                card_image, config.BASIC_LAND_TYPE_REGION, contrast_only=True, scale=scale
+            ))
+        votes = {}
+        exact_basic = set()
+        basic_types = ("plains", "island", "swamp", "mountain", "forest")
+        for reading in readings:
+            words = normalize_name(reading).split()
+            found = set()
+            for index in range(len(words) - 2):
+                basic, land, subtype = words[index:index + 3]
+                if fuzz.ratio(basic, "basic") < 60 or land != "land" or len(subtype) < 5:
+                    continue
+                candidates = process.extract(subtype, basic_types, scorer=fuzz.ratio, limit=2)
+                name, score, _ = candidates[0]
+                if score < 70 or score - candidates[1][1] < 15:
+                    continue
+                found.add(name)
+                if basic == "basic" and subtype == name:
+                    exact_basic.add(name)
+            for subtype in found:
+                votes[subtype] = votes.get(subtype, 0) + 1
+        if len(votes) != 1:
+            return []
+        candidates = [name for name, count in votes.items()
+                      if count >= 2 and name in exact_basic]
+        if len(candidates) != 1:
+            return []
+        name = candidates[0]
+        return [(card_id, 0.80) for card_id in self.names.get(name, [])
+                if normalize_name(self.printing_names[card_id]) == name]
+
     def identify_from_rules(self, card_image):
         readings = read_rules(card_image)
         verbs = {
@@ -259,6 +296,11 @@ class MagicIdentifier:
                 matches = [(card_id, score * config.BINDER_TITLE_SCORE_FACTOR)
                            for card_id, score in matches]
                 card_image = alternate_card_image
+        if not matches or matches[0][1] < config.BASIC_LAND_RETRY_THRESHOLD:
+            land_matches = self.identify_basic_land_type(card_image)
+            if land_matches:
+                print("Title read from basic land type line; confirm carefully.", flush=True)
+                matches = land_matches
         if not matches:
             matches = self.identify_from_rules(card_image)
         return rank_printings(card_image, matches, self.database_path)

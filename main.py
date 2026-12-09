@@ -239,9 +239,12 @@ def run():
                 elif key in (ord("u"), ord("U")):
                     workflow.undo()
                 elif key in (ord("s"), ord("S")):
+                    was_pending = bool(workflow.pending)
                     workflow.skip(hold_present)
                     if not workflow.pending:
                         previews = []
+                        if was_pending and scan_mode != "normal":
+                            workflow.status = "Skipped - move to next card or press Space to retry"
                 elif workflow.pending and key == ord("4"):
                     if workflow.browsing_printings:
                         workflow.show_top_candidates()

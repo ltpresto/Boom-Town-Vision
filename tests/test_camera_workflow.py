@@ -128,6 +128,63 @@ class CameraWorkflowTests(unittest.TestCase):
                 )
             self.assertEqual(identify.call_count, 2)
 
+    def test_binder_auto_advances_to_identical_card_after_skipping(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "collection.db"
+            with closing(open_database(path)) as connection:
+                camera_module.save_scan_mode(connection, "binder_auto")
+                with connection:
+                    connection.execute(
+                        "INSERT INTO reference_cards (scryfall_id, name, set_code, set_name, "
+                        "collector_number, lang, finishes, frame_effects, promo, layout, "
+                        "image_uris, card_faces) VALUES ('one', 'One', 'tst', 'Test', '1', "
+                        "'en', '[]', '[]', 0, 'normal', '{}', '[]')"
+                    )
+            rng = np.random.default_rng(42)
+            page = rng.integers(15, 100, (600, 1100, 3), dtype=np.uint8)
+            card = rng.integers(50, 230, (280, 200, 3), dtype=np.uint8)
+            page[160:440, 300:500] = card
+            page[160:440, 550:750] = card
+            frames = [page[:, :800].copy()] * 2
+            frames.extend(page[:, offset:offset + 800].copy() for offset in range(25, 251, 25))
+            frames.extend([page[:, 250:1050].copy()] * 3)
+            corners = np.float32([[300, 160], [499, 160], [499, 439], [300, 439]])
+            device = MagicMock()
+            device.read.side_effect = [(True, frame) for frame in frames]
+            details = {"one": {"name": "One", "set_code": "tst", "set_name": "Test",
+                               "collector_number": "1", "normal_urls": []}}
+            clock = count(step=2)
+            statuses = []
+
+            def draw(image, current_corners, workflow, previews, mode):
+                statuses.append(workflow.status)
+                return image
+
+            keys = ([255, 255, 255, ord("s")] + [255] * 10
+                    + [255, 255, 255, ord("1"), ord("q")])
+            with patch.object(main, "get_identifier"), \
+                 patch.object(main, "open_database", side_effect=lambda: open_database(path)), \
+                 patch.object(main, "open_camera", return_value=device), \
+                 patch.object(main, "detect_card", side_effect=[corners] * 2 + [None] * 10 + [corners] * 3), \
+                 patch.object(main, "save_capture", return_value=Path("capture.png")), \
+                 patch.object(main, "identify", return_value=[("one", 0.6)]) as identify, \
+                 patch.object(main, "reference_details", return_value=details), \
+                 patch.object(main, "load_previews", return_value=[[]]), \
+                 patch.object(main, "draw_frame", side_effect=draw), \
+                 patch.object(main.time, "monotonic", side_effect=lambda: next(clock)), \
+                 patch.object(main.cv2, "imshow"), \
+                 patch.object(main.cv2, "waitKey", side_effect=keys), \
+                 patch.object(main.cv2, "getWindowProperty", return_value=1), \
+                 patch.object(main.cv2, "destroyAllWindows"):
+                main.run()
+            with closing(open_database(path)) as connection:
+                self.assertEqual(
+                    connection.execute("SELECT scryfall_id, quantity FROM collection").fetchall(),
+                    [("one", 1)],
+                )
+            self.assertEqual(identify.call_count, 2)
+            self.assertIn("Skipped - move to next card or press Space to retry", statuses)
+
     def test_scanner_selects_printing_from_second_page(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "collection.db"

@@ -63,32 +63,34 @@ def detect_card(frame, centered=False):
         corners = closed_corners
     if centered:
         if corners is None:
-            return _find_dim_binder_card(frame)
+            return _find_reduced_card(frame, centered=True)
         sides = np.linalg.norm(np.roll(corners, -1, axis=0) - corners, axis=1)
         if sides[0] + sides[2] > sides[1] + sides[3]:
-            outer = _find_dim_binder_card(frame, corners)
+            outer = _find_reduced_card(frame, corners, centered=True)
             if outer is not None and cv2.contourArea(outer) > cv2.contourArea(corners):
                 return outer
+    elif corners is None and frame.shape[1] > config.DETECTION_FALLBACK_WIDTH:
+        return _find_reduced_card(frame)
     return corners
 
 
-def _find_dim_binder_card(frame, enclosed_corners=None):
+def _find_reduced_card(frame, enclosed_corners=None, centered=False):
     height, width = frame.shape[:2]
-    if width > config.BINDER_DETECTION_WIDTH:
-        reduced_width = config.BINDER_DETECTION_WIDTH
+    if width > config.DETECTION_FALLBACK_WIDTH:
+        reduced_width = config.DETECTION_FALLBACK_WIDTH
         reduced_height = max(1, round(height * reduced_width / width))
         frame = cv2.resize(frame, (reduced_width, reduced_height), interpolation=cv2.INTER_AREA)
     scale = np.array([frame.shape[1] / width, frame.shape[0] / height], dtype=np.float32)
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
     blurred = cv2.GaussianBlur(gray, (5, 5), 0)
-    edges = cv2.Canny(blurred, config.BINDER_CANNY_LOW, config.BINDER_CANNY_HIGH)
+    low = config.BINDER_CANNY_LOW if centered else config.CANNY_LOW
+    high = config.BINDER_CANNY_HIGH if centered else config.CANNY_HIGH
+    edges = cv2.Canny(blurred, low, high)
     edges = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, np.ones((3, 3), dtype=np.uint8))
     minimum_area = frame.shape[0] * frame.shape[1] * config.MIN_CARD_AREA_FRACTION
     enclosed = enclosed_corners * scale if enclosed_corners is not None else None
-    corners = _find_card_corners(
-        edges, minimum_area, enclosed, (frame.shape[1] / 2, frame.shape[0] / 2),
-        portrait_only=True,
-    )
+    target = (frame.shape[1] / 2, frame.shape[0] / 2) if centered else None
+    corners = _find_card_corners(edges, minimum_area, enclosed, target, portrait_only=centered)
     return None if corners is None else corners / scale
 
 

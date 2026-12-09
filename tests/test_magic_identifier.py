@@ -24,6 +24,9 @@ class MagicIdentifierTests(unittest.TestCase):
                 ("transform", "Front Name // Back Name", [{"name": "Front Name"}, {"name": "Back Name"}], "transform"),
                 ("split", "Fire // Ice", [{"name": "Fire"}, {"name": "Ice"}], "split"),
                 ("other", "Other Card", [], "normal"),
+                ("island-1", "Island", [], "normal"),
+                ("island-2", "Island", [], "normal"),
+                ("island-face", "Other Card // Island", [{"name": "Island"}], "transform"),
             ]:
                 connection.execute(
                     "INSERT INTO reference_cards (scryfall_id, name, set_code, set_name, "
@@ -32,6 +35,9 @@ class MagicIdentifierTests(unittest.TestCase):
                     "'[]', '[]', 0, ?, '{}', ?)",
                     (card_id, name, layout, json.dumps(faces)),
                 )
+            connection.execute(
+                "UPDATE reference_cards SET collector_number = '2' WHERE scryfall_id = 'island-2'"
+            )
         connection.close()
         self.identifier = MagicIdentifier(path)
         self.image = np.zeros((880, 630, 3), dtype=np.uint8)
@@ -114,6 +120,7 @@ class MagicIdentifierTests(unittest.TestCase):
         readings = ["Murder deals 3 damage to target creature.",
                     "Murder deal 3 damage to target creature."]
         with patch.object(self.identifier, "identify_names", return_value=[]), \
+             patch.object(self.identifier, "identify_basic_land_type", return_value=[]), \
              patch("magic_identifier.read_rules", return_value=readings), \
              patch("magic_identifier.rank_printings", side_effect=lambda image, matches, path: matches):
             matches = self.identifier.identify(self.image)
@@ -159,6 +166,7 @@ class MagicIdentifierTests(unittest.TestCase):
         alternate = np.ones_like(self.image)
         with patch.object(self.identifier, "identify_names", return_value=[("other", 0.6)]), \
              patch("magic_identifier.read_titles", side_effect=[["Murder", "Murder"], ["", ""]]), \
+             patch.object(self.identifier, "identify_basic_land_type", return_value=[]), \
              patch("magic_identifier.rank_printings", side_effect=lambda image, matches, path: matches):
             matches = self.identifier.identify(self.image, alternate)
         self.assertIn(matches[0][0], {"murder-1", "murder-2"})
@@ -169,9 +177,52 @@ class MagicIdentifierTests(unittest.TestCase):
                    side_effect=[["Murder", "Other Card"], ["", ""]]):
             self.assertEqual(self.identifier.identify_dim_binder_names(self.image), [])
 
+    def test_basic_land_type_recovers_canonical_names_with_agreement(self):
+        readings = [["Basic Land - Island", "Dasie Land - Island"],
+                    ["Basic Land - bland", ""]]
+        with patch("magic_identifier.read_titles", side_effect=readings):
+            matches = self.identifier.identify_basic_land_type(self.image)
+        self.assertEqual({card_id for card_id, _ in matches}, {"island-1", "island-2"})
+        self.assertTrue(all(score < config.AUTO_LOG_CONFIDENCE for _, score in matches))
+
+    def test_basic_land_type_rejects_weak_or_conflicting_readings(self):
+        cases = [
+            [["Basic Land - Island", ""], ["", ""]],
+            [["Basie Land - Island", "Basic Land - inland"], ["", ""]],
+            [["Basic Land - Island", "Basic Land - Island"], ["Basic Land - Forest", ""]],
+            [["Basic Land - Island", "Basic Land - land"], ["", ""]],
+        ]
+        for readings in cases:
+            with self.subTest(readings=readings), \
+                 patch("magic_identifier.read_titles", side_effect=readings):
+                self.assertEqual(self.identifier.identify_basic_land_type(self.image), [])
+
+    def test_basic_land_fallback_can_replace_weak_title_but_not_strong_title(self):
+        readings = [["Basic Land - Island", "Basie Land - Island"], ["", ""]]
+        with patch.object(self.identifier, "identify_names", return_value=[("other", 0.7)]), \
+             patch("magic_identifier.read_titles", side_effect=readings), \
+             patch("magic_identifier.rank_printings", side_effect=lambda image, matches, path: matches):
+            matches = self.identifier.identify(self.image)
+        self.assertEqual({card_id for card_id, _ in matches}, {"island-1", "island-2"})
+        with patch.object(self.identifier, "identify_names", return_value=[("other", 1.0)]), \
+             patch.object(self.identifier, "identify_basic_land_type") as land, \
+             patch("magic_identifier.rank_printings", side_effect=lambda image, matches, path: matches):
+            self.assertEqual(self.identifier.identify(self.image), [("other", 1.0)])
+        land.assert_not_called()
+
+    def test_basic_land_type_requires_confirmation_even_with_collector_match(self):
+        readings = [["Basic Land - Island", "Basie Land - Island"], ["", ""]]
+        with patch.object(self.identifier, "identify_names", return_value=[]), \
+             patch("magic_identifier.read_titles", side_effect=readings), \
+             patch("printing_identifier.read_collector_text", return_value=["TST 1"]):
+            matches = self.identifier.identify(self.image)
+        self.assertEqual(matches[0][0], "island-1")
+        self.assertTrue(all(score < config.AUTO_LOG_CONFIDENCE for _, score in matches))
+
     def test_rules_fallback_does_not_auto_log_even_with_collector_match(self):
         readings = ["Murder deals damage."] * 2
         with patch.object(self.identifier, "identify_names", return_value=[]), \
+             patch.object(self.identifier, "identify_basic_land_type", return_value=[]), \
              patch("magic_identifier.read_rules", return_value=readings), \
              patch("printing_identifier.read_collector_text", return_value=["TST 1"]):
             matches = self.identifier.identify(self.image)
