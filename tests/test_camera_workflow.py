@@ -156,7 +156,7 @@ class CameraWorkflowTests(unittest.TestCase):
             clock = count(step=2)
             statuses = []
 
-            def draw(image, current_corners, workflow, previews, mode):
+            def draw(image, current_corners, workflow, previews, mode, *_):
                 statuses.append(workflow.status)
                 return image
 

@@ -18,6 +18,9 @@ from camera import (
 from collection_menu import CollectionMenu, show_menu
 from confirmation import draw_candidates, load_previews
 from database import open_database
+import inventory_sync
+from inventory_settings import open_settings
+from inventory_sync import Sender
 from detection import detect_card, expanded_card_corners, flatten_card
 from magic_identifier import get_identifier, identify
 from printing_identifier import reference_details
@@ -39,7 +42,7 @@ def save_capture(image):
 WINDOW = "BOOM TOWN VISION - Card Scanner"
 
 
-def draw_frame(frame, corners, workflow, previews, scan_mode="normal"):
+def draw_frame(frame, corners, workflow, previews, scan_mode="normal", inventory_label=None):
     width = 800
     height = max(1, round(frame.shape[0] * width / frame.shape[1]))
     display = cv2.resize(frame, (width, height))
@@ -61,13 +64,17 @@ def draw_frame(frame, corners, workflow, previews, scan_mode="normal"):
         else:
             controls = f"1-3/Enter: choose | S: skip | F: foil | U: undo | M: menu | Q: quit | {workflow.finish}"
     else:
-        controls = f"T: mode | F: foil | U: undo | M: menu | K: camera | B: update | Q: quit | {workflow.finish}"
+        controls = f"T: mode | F: foil | U: undo | M: menu | I: inventory | K: camera | B: update | Q: quit | {workflow.finish}"
         if scan_mode != "normal":
             controls = f"Space: scan | {controls}"
-    display = draw_text(display, [
+    labels = [
         (status, (12, 5), 22, color, 2),
         (fit_text(controls, 16, width - 24), (12, 32), 16, (255, 255, 255), 2),
-    ])
+    ]
+    if inventory_label:
+        on = inventory_label.endswith("ON")
+        labels.append((inventory_label, (12, height - 26), 16, (0, 255, 0) if on else (180, 180, 180), 2))
+    display = draw_text(display, labels)
     if workflow.pending:
         panel = draw_candidates(workflow.displayed_candidates, workflow.details, previews, width)
         display = np.concatenate((display, panel), axis=0)
@@ -96,7 +103,12 @@ def run():
         corners = None
         previews = []
         last_processed = float("-inf")
+        sender = Sender(inventory_sync.database_file(connection))
         try:
+            if sender.start():
+                print("Inventory sync is on; logged scans are sent after "
+                      f"{config.INVENTORY_SEND_DELAY_SECONDS} seconds.", flush=True)
+            inventory_label = inventory_sync.short_status(connection)
             camera_index = saved_camera_index(connection)
             try:
                 camera = open_camera(camera_index)
@@ -168,7 +180,8 @@ def run():
                             if workflow.pending:
                                 previews = load_candidate_previews(frame, corners, workflow, scan_mode)
 
-                cv2.imshow(WINDOW, draw_frame(frame, corners, workflow, previews, scan_mode))
+                cv2.imshow(WINDOW, draw_frame(frame, corners, workflow, previews, scan_mode,
+                                              inventory_label))
                 key = cv2.waitKey(1) & 0xFF
                 hold_present = tracker.captured and corners is not None
                 if key == 27 and workflow.browsing_printings:
@@ -227,6 +240,26 @@ def run():
                     workflow.status = f"Camera {camera_index} selected - show a card"
                     corners = None
                     last_processed = float("-inf")
+                elif key in (ord("i"), ord("I")):
+                    if workflow.pending:
+                        workflow.status = "Choose or skip the current match before opening inventory settings"
+                        continue
+                    workflow.status = "Inventory settings open - scanning paused"
+                    cv2.imshow(WINDOW, draw_frame(frame, corners, workflow, previews, scan_mode,
+                                                  inventory_label))
+                    cv2.waitKey(1)
+                    open_settings(connection)
+                    if sender.start():
+                        print("Inventory sync is on.", flush=True)
+                    inventory_label = inventory_sync.short_status(connection)
+                    workflow.status = "Inventory settings closed"
+                    if inventory_label:
+                        print(inventory_label, flush=True)
+                    if not tracker.captured:  # same reset as after the collection menu
+                        tracker.anchor = None
+                        tracker.steady_since = None
+                        tracker.missing_since = None
+                    last_processed = float("-inf")
                 elif key in (ord("m"), ord("M")):
                     if show_menu(menu, WINDOW):
                         break
@@ -262,6 +295,7 @@ def run():
                 if cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
                     break
         finally:
+            sender.stop()
             if camera is not None:
                 camera.release()
             cv2.destroyAllWindows()

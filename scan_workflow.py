@@ -4,6 +4,7 @@ import math
 import time
 
 import config
+import inventory_sync
 from database import add_scan, change_scan_finish, undo_scan
 from printing_identifier import reference_details_from_connection
 
@@ -48,7 +49,8 @@ class ScanWorkflow:
         top_id, top_score = matches[0]
         margin = top_score - matches[1][1] if len(matches) > 1 else 1.0
         if top_score > config.AUTO_LOG_CONFIDENCE and margin >= config.AUTO_LOG_MIN_MARGIN:
-            self._log(top_id, hold_present=True)
+            # The inventory applies its own thresholds to these scores.
+            self._log(top_id, hold_present=True, sent_candidates=matches[:3])
         else:
             self.pending = matches[:3]
             self._prepare_printings(matches)
@@ -118,9 +120,11 @@ class ScanWorkflow:
         self.printings_page = 0
         self.browsing_printings = False
 
-    def _log(self, card_id, hold_present):
+    def _log(self, card_id, hold_present, sent_candidates=None):
         scan = add_scan(self.connection, card_id, self.finish)
         self.history.append((scan, self.details[card_id]))
+        # A card the user picked is certain; send it alone at full score.
+        inventory_sync.enqueue(self.connection, scan, sent_candidates or [(card_id, 1.0)])
         self.hold_scan = scan if hold_present else None
         self._clear_confirmation()
         card = self.details[card_id]
@@ -160,6 +164,8 @@ class ScanWorkflow:
                 self.history[-1] = (updated, card)
                 self.hold_scan = updated
                 self.status = f"Last scan changed to {new_finish}"
+                if inventory_sync.change_finish(self.connection, updated.history_id, new_finish) not in (None, "pending"):
+                    self.status += " - already sent to inventory; fix it there"
                 print(self.status, flush=True)
         self.finish = new_finish
 
@@ -173,5 +179,7 @@ class ScanWorkflow:
         if self.hold_scan == scan:
             self.hold_scan = None
         self.status = f"Undone: {card['name']} ({scan.finish})"
+        if inventory_sync.cancel(self.connection, scan.history_id) in ("sending", "sent"):
+            self.status += " - already sent to inventory; remove it there"
         self.flash_until = 0.0
         print(self.status, flush=True)

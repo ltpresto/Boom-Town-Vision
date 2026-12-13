@@ -76,4 +76,7 @@ ART_CACHE_DIR = DATA_DIR / "art_cache"
 AUTO_LOG_CONFIDENCE = 0.90
 AUTO_LOG_MIN_MARGIN = 0.10
 CONFIRMATION_FLASH_SECONDS = 2.0
+# Card Inventory sync (only when connected): wait this long after a scan, or after
+# its foil toggle, before sending it, so F and U still apply locally first.
+INVENTORY_SEND_DELAY_SECONDS = 30
 UI_FONT_PATH = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts" / "times.ttf"

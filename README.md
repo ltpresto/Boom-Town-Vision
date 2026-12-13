@@ -119,6 +119,8 @@ logs scans to a local collection after an automatic or manual match.
   default to nonfoil; select foil after removing the previous card.
 - **U**: undo the last scan in this scanner session.
 - **M**: open the collection menu.
+- **I**: open inventory settings: connect to Card Inventory and turn
+  automatic adding of scanned cards on or off. Scanning pauses while it is open.
 - **B**: check for a software update in the installed app.
 - **K**: change cameras. Press a number from **0** to **9** to try that
   camera; the video returns when it opens. Press **K** again to try another
@@ -289,6 +291,41 @@ Export to CSV (choose a new filename; existing files are not overwritten):
 ```
 
 The collection database and the example export path are ignored by Git.
+
+## Optional: send scans to Card Inventory
+
+Off by default. When connected, every scan logged from then on is also sent to a
+Card Inventory server. Scans logged earlier are not sent. Cards you pick by hand
+are sent as certain matches. Automatic matches are sent with their scores, so
+the server's own thresholds decide whether to add the card to stock or queue it
+under **Review scans**.
+
+1. In Card Inventory, create a device token with role `scanner` (Admin → Device tokens).
+2. In the scanner, press **I**. Enter the inventory address, paste the token,
+   and press **Connect**. The token is stored in the local database. For
+   `https://localhost`, also choose Caddy's `root.crt` as the certificate.
+   Tick or untick **Automatically add scanned cards to the inventory** at any
+   time; the scanner window shows "Inventory: auto-add ON/OFF". While it is
+   off, new scans stay local only and are not sent later. Scans already
+   waiting are still sent.
+
+   Or connect from a terminal (you'll be asked to paste the token):
+
+   ```powershell
+   .\.venv\Scripts\python.exe app_launcher.py --connect-inventory https://cards.example.com
+   ```
+
+   For a server at `https://localhost` with Caddy's own certificate, add
+   `--inventory-ca-file path\to\caddy-root.crt`.
+
+Each scan is sent `INVENTORY_SEND_DELAY_SECONDS` (default 30) after it is logged
+or after its foil toggle. Within that window, **F** and **U** change or cancel it
+before it leaves. After it has been sent, the scanner says so; change or remove
+the card in Card Inventory. If the server can't be reached, scans wait and retry
+using the same key, so a card is never added twice. A card whose set isn't in
+the inventory's catalog is rejected: import the set there, then run
+`--retry-inventory`. `--inventory-status` shows what was sent, and
+`--disconnect-inventory` turns sending off.
 
 ## Tests
 
