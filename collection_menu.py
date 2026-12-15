@@ -4,6 +4,7 @@ import cv2
 import numpy as np
 
 from collection import collection_rows, scan_history_rows
+from finishes import label as finish_label
 from ui_text import draw_text, fit_text
 
 
@@ -60,11 +61,11 @@ class CollectionMenu:
             _, _, name, code, set_name, number, finish, value = row[:8]
             labels.append((fit_text(name, 22, 750), (20, y), 22, (255, 255, 255), 0))
             if self.view == "collection":
-                description = f"{set_name} ({code.upper()} #{number})  |  {finish}  |  Quantity: {value}"
+                description = f"{set_name} ({code.upper()} #{number})  |  {finish_label(finish)}  |  Quantity: {value}"
             else:
                 date = value[:19].replace("T", " ")
                 status = "UNDONE" if row[8] else "added"
-                description = f"{date} UTC  |  {code.upper()} #{number}  |  {finish}  |  {status}"
+                description = f"{date} UTC  |  {code.upper()} #{number}  |  {finish_label(finish)}  |  {status}"
             labels.append((fit_text(description, 18, 750), (20, y + 26), 18, (200, 200, 200), 0))
         if self.view == "history":
             labels.append(

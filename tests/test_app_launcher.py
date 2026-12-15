@@ -35,11 +35,30 @@ class InstalledAppTests(unittest.TestCase):
                 "image_uris, card_faces) VALUES ('one', 'Card', 'tst', 'Test', "
                 "'1', 'en', '[]', '[]', 0, 'normal', '{}', '[]')"
             )
+            connection.execute(
+                "INSERT INTO app_settings (key, value) VALUES ('reference_data_version', ?)",
+                (app_launcher.scryfall_import.REFERENCE_DATA_VERSION,),
+            )
         connection.close()
         with patch("app_launcher.open_database", side_effect=self.connection), \
              patch("app_launcher.scryfall_import.main") as importer:
             app_launcher.ensure_reference_data()
         importer.assert_not_called()
+
+    def test_older_reference_data_is_reimported_and_failure_does_not_block_launch(self):
+        connection = self.connection()
+        with connection:
+            connection.execute(
+                "INSERT INTO reference_cards (scryfall_id, name, set_code, set_name, "
+                "collector_number, lang, finishes, frame_effects, promo, layout, "
+                "image_uris, card_faces) VALUES ('one', 'Card', 'tst', 'Test', "
+                "'1', 'en', '[]', '[]', 0, 'normal', '{}', '[]')"
+            )
+        connection.close()
+        with patch("app_launcher.open_database", side_effect=self.connection), \
+             patch("app_launcher.scryfall_import.main", return_value=1) as importer:
+            app_launcher.ensure_reference_data()
+        importer.assert_called_once_with([])
 
     def test_initialize_does_not_open_camera(self):
         with patch("app_launcher.ensure_reference_data") as ensure, \

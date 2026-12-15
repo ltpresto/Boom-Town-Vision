@@ -21,7 +21,10 @@ COLUMNS = (
     "scryfall_id", "game", "oracle_id", "name", "set_code", "set_name",
     "collector_number", "lang", "finishes", "frame_effects", "promo",
     "layout", "art_image_url", "normal_image_url", "image_uris", "card_faces",
+    "promo_types",
 )
+# Bump when the import starts keeping new fields, so older databases re-import once.
+REFERENCE_DATA_VERSION = "2"
 
 
 def printing_row(card):
@@ -35,6 +38,7 @@ def printing_row(card):
         int(card.get("promo", False)), card["layout"], images.get("art_crop"),
         images.get("normal"), json.dumps(images, ensure_ascii=False),
         json.dumps(card.get("card_faces", []), ensure_ascii=False),
+        json.dumps(card.get("promo_types", []), ensure_ascii=False),
     )
 
 
@@ -99,7 +103,18 @@ def import_file(connection, path):
             """
         )
         connection.execute("DROP TABLE import_cards")
+        connection.execute(
+            "INSERT INTO app_settings (key, value) VALUES ('reference_data_version', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (REFERENCE_DATA_VERSION,),
+        )
     return count
+
+
+def reference_data_is_current(connection):
+    row = connection.execute(
+        "SELECT value FROM app_settings WHERE key='reference_data_version'").fetchone()
+    return row is not None and row[0] == REFERENCE_DATA_VERSION
 
 
 def cache_is_fresh(path):

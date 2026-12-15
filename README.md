@@ -114,9 +114,17 @@ logs scans to a local collection after an automatic or manual match.
   return to the original suggestions. Printings not scored by the scanner
   are labeled "Not compared." Foil selection and undo work as usual.
 - **S**: skip a pending match without adding it.
-- **F**: toggle nonfoil/foil before scanning or confirming. After a scan, while
-  the card is still in view, it changes only that scan's finish. New holds
-  default to nonfoil; select foil after removing the previous card.
+- **F**: change the finish. Before scanning or confirming it toggles nonfoil/foil
+  (and the **G** foil type, if one is on). After a scan, while the card is still
+  in view, it changes only that scan's finish and steps through the finishes that
+  printing really comes in, special foils included (for example non-foil → foil →
+  surge foil → non-foil), from Scryfall's data. New holds start at the **G** foil
+  type, or nonfoil when none is chosen.
+- **G**: choose a foil type (Surge, Galaxy, Textured, Gilded, Halo, Serialized and
+  every other Scryfall special foil) that every new scan is recorded as, for a stack
+  of the same foil. 1-9 choose, P/N change pages, 0 turns it off. The status bar
+  shows the active type. The first launch after updating re-imports the card
+  database once to load each printing's special foils.
 - **U**: undo the last scan in this scanner session.
 - **M**: open the collection menu.
 - **I**: open inventory settings: connect to Card Inventory and turn

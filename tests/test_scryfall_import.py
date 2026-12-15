@@ -58,6 +58,17 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(json.loads(row[11])["normal"], "https://example.test/normal")
         self.assertEqual(json.loads(row[12])[0]["name"], "Back Face")
 
+    def test_import_keeps_promo_types_and_marks_data_current(self):
+        from scryfall_import import reference_data_is_current
+        surge = dict(card("surge"), finishes=["foil"], promo_types=["surgefoil", "boosterfun"])
+        self.write_cards([surge, card("plain")])
+        self.assertFalse(reference_data_is_current(self.connection))
+        import_file(self.connection, self.path)
+        rows = dict(self.connection.execute("SELECT scryfall_id, promo_types FROM reference_cards"))
+        self.assertEqual(json.loads(rows["surge"]), ["surgefoil", "boosterfun"])
+        self.assertEqual(json.loads(rows["plain"]), [])
+        self.assertTrue(reference_data_is_current(self.connection))
+
     def test_refresh_updates_reference_and_preserves_owned_obsolete_cards(self):
         self.write_cards([card("owned"), card("removed"), card("updated")])
         import_file(self.connection, self.path)

@@ -23,10 +23,16 @@ def ensure_reference_data():
         has_cards = connection.execute(
             "SELECT 1 FROM reference_cards WHERE game = 'magic' AND lang = 'en' LIMIT 1"
         ).fetchone()
+        current = scryfall_import.reference_data_is_current(connection)
     if not has_cards:
         print("First-time setup: downloading the card database.", flush=True)
         if scryfall_import.main([]) != 0:
             raise RuntimeError("Card database setup failed. Check your internet connection and try again.")
+    elif not current:
+        print("Updating the card database (adds special foil types). This happens once.", flush=True)
+        if scryfall_import.main([]) != 0:
+            print("Card database update failed; special foils may be missing from F. "
+                  "It will be retried next launch.", flush=True)
 
 
 def inventory_command(args):

@@ -5,6 +5,7 @@ import time
 
 import config
 import inventory_sync
+from finishes import label as finish_label, next_finish, printing_finishes
 from database import add_scan, change_scan_finish, undo_scan
 from printing_identifier import reference_details_from_connection
 
@@ -15,7 +16,8 @@ PRINTINGS_PER_PAGE = 3
 class ScanWorkflow:
     def __init__(self, connection):
         self.connection = connection
-        self.finish = "nonfoil"
+        self.foil_mode = "nonfoil"  # chosen with G; every new scan starts with it
+        self.finish = self.foil_mode
         self.pending = []
         self.printings = []
         self.printings_page = 0
@@ -34,7 +36,7 @@ class ScanWorkflow:
         self.hold_scan = None
         self.flash_until = 0.0
         if not self.pending:
-            self.finish = "nonfoil"
+            self.finish = self.foil_mode
 
     def process(self, matches, details):
         if self.pending:
@@ -130,12 +132,12 @@ class ScanWorkflow:
         card = self.details[card_id]
         self.status = (
             f"Added: {card['name']} {card['set_code'].upper()} "
-            f"#{card['collector_number']} ({self.finish})"
+            f"#{card['collector_number']} ({finish_label(self.finish)})"
         )
         self.flash_until = time.monotonic() + config.CONFIRMATION_FLASH_SECONDS
         print(self.status, flush=True)
         if not hold_present:
-            self.finish = "nonfoil"
+            self.finish = self.foil_mode
 
     def select(self, index, hold_present):
         candidates = self.displayed_candidates
@@ -150,24 +152,46 @@ class ScanWorkflow:
             self.status = "Skipped - nothing added"
             self.flash_until = 0.0
             if not hold_present:
-                self.finish = "nonfoil"
+                self.finish = self.foil_mode
             print(self.status, flush=True)
         else:
             self.status = "Nothing to skip"
 
+    def set_foil_mode(self, finish):
+        """G: use this finish for every new scan until another is chosen."""
+        self.foil_mode = finish
+        self.finish = finish
+        self.status = ("Foil mode off - scans are non-foil" if finish == "nonfoil"
+                       else f"Foil mode: every scan is {finish_label(finish)}")
+        print(self.status, flush=True)
+
+    def finish_options(self, card_id):
+        """Finishes this printing comes in; plain foil/non-foil when the data has fewer than two."""
+        row = self.connection.execute(
+            "SELECT finishes, promo_types FROM reference_cards WHERE scryfall_id=?", (card_id,)
+        ).fetchone()
+        options = printing_finishes(*row) if row else []
+        if len(options) < 2:
+            options = list(dict.fromkeys(["nonfoil", "foil", *options]))
+        return options
+
     def toggle_finish(self, hold_present):
-        new_finish = "foil" if self.finish == "nonfoil" else "nonfoil"
+        """F: next finish. For the card still in view, only finishes its printing comes in."""
         if hold_present and self.hold_scan is not None and self.history:
             scan, card = self.history[-1]
             if scan == self.hold_scan:
+                new_finish = next_finish(self.finish_options(scan.scryfall_id), scan.finish)
                 updated = change_scan_finish(self.connection, scan, new_finish)
                 self.history[-1] = (updated, card)
                 self.hold_scan = updated
-                self.status = f"Last scan changed to {new_finish}"
+                self.status = f"Last scan changed to {finish_label(new_finish)}"
                 if inventory_sync.change_finish(self.connection, updated.history_id, new_finish) not in (None, "pending"):
                     self.status += " - already sent to inventory; fix it there"
                 print(self.status, flush=True)
-        self.finish = new_finish
+                self.finish = new_finish
+                return
+        options = list(dict.fromkeys([self.foil_mode, "nonfoil", "foil"]))
+        self.finish = next_finish(options, self.finish)
 
     def undo(self):
         if not self.history:
@@ -178,7 +202,7 @@ class ScanWorkflow:
         self.history.pop()
         if self.hold_scan == scan:
             self.hold_scan = None
-        self.status = f"Undone: {card['name']} ({scan.finish})"
+        self.status = f"Undone: {card['name']} ({finish_label(scan.finish)})"
         if inventory_sync.cancel(self.connection, scan.history_id) in ("sending", "sent"):
             self.status += " - already sent to inventory; remove it there"
         self.flash_until = 0.0

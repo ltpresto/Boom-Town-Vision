@@ -18,6 +18,8 @@ from camera import (
 from collection_menu import CollectionMenu, show_menu
 from confirmation import draw_candidates, load_previews
 from database import open_database
+from finishes import label as finish_label
+from foil_menu import choose_foil_mode
 import inventory_sync
 from inventory_settings import open_settings
 from inventory_sync import Sender
@@ -56,15 +58,18 @@ def draw_frame(frame, corners, workflow, previews, scan_mode="normal", inventory
                   "binder_auto": "Binder auto"}[scan_mode]
     status = fit_text(f"{mode_label}: {workflow.status}", 22, width - 24)
     color = (0, 255, 0) if time.monotonic() < workflow.flash_until else (255, 255, 255)
+    finish = finish_label(workflow.finish)
+    if workflow.foil_mode != "nonfoil":
+        finish += f" (G: {finish_label(workflow.foil_mode)})"
     if workflow.pending:
         if workflow.browsing_printings:
-            controls = f"1-3: choose | P/N: pages | 4/Esc: back | S: skip | F: foil | U: undo | M: menu | Q: quit | {workflow.finish}"
+            controls = f"1-3: choose | P/N: pages | 4/Esc: back | S: skip | F: foil | G: foil type | U: undo | M: menu | Q: quit | {finish}"
         elif workflow.printings:
-            controls = f"1-3/Enter: choose | 4: all printings | S: skip | F: foil | U: undo | M: menu | Q: quit | {workflow.finish}"
+            controls = f"1-3/Enter: choose | 4: all printings | S: skip | F: foil | G: foil type | U: undo | M: menu | Q: quit | {finish}"
         else:
-            controls = f"1-3/Enter: choose | S: skip | F: foil | U: undo | M: menu | Q: quit | {workflow.finish}"
+            controls = f"1-3/Enter: choose | S: skip | F: foil | G: foil type | U: undo | M: menu | Q: quit | {finish}"
     else:
-        controls = f"T: mode | F: foil | U: undo | M: menu | I: inventory | K: camera | B: update | Q: quit | {workflow.finish}"
+        controls = f"T: mode | F: foil | G: foil type | U: undo | M: menu | I: inventory | K: camera | B: update | Q: quit | {finish}"
         if scan_mode != "normal":
             controls = f"Space: scan | {controls}"
     labels = [
@@ -269,6 +274,14 @@ def run():
                         tracker.missing_since = None
                 elif key in (ord("f"), ord("F")):
                     workflow.toggle_finish(hold_present)
+                elif key in (ord("g"), ord("G")):
+                    chosen = choose_foil_mode(WINDOW, workflow.foil_mode)
+                    if chosen is not None:
+                        workflow.set_foil_mode(chosen)
+                    if not tracker.captured:  # same reset as after the collection menu
+                        tracker.anchor = None
+                        tracker.steady_since = None
+                        tracker.missing_since = None
                 elif key in (ord("u"), ord("U")):
                     workflow.undo()
                 elif key in (ord("s"), ord("S")):

@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import config
+from finishes import FINISH_CODES
 
 
 def open_database(path=config.DATABASE_PATH):
@@ -33,32 +34,15 @@ def open_database(path=config.DATABASE_PATH):
                 normal_image_url TEXT,
                 image_uris TEXT NOT NULL,
                 card_faces TEXT NOT NULL,
+                promo_types TEXT NOT NULL DEFAULT '[]',
                 UNIQUE (game, scryfall_id)
             );
             CREATE INDEX IF NOT EXISTS reference_cards_game_name
                 ON reference_cards (game, name);
-            CREATE TABLE IF NOT EXISTS collection (
-                game TEXT NOT NULL DEFAULT 'magic',
-                scryfall_id TEXT NOT NULL,
-                finish TEXT NOT NULL DEFAULT 'nonfoil'
-                    CHECK (finish IN ('nonfoil', 'foil', 'etched')),
-                quantity INTEGER NOT NULL DEFAULT 1 CHECK (quantity > 0),
-                date_first_added TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                date_last_scanned TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                PRIMARY KEY (game, scryfall_id, finish),
-                FOREIGN KEY (game, scryfall_id)
-                    REFERENCES reference_cards (game, scryfall_id)
-            );
-            CREATE TABLE IF NOT EXISTS scan_history (
-                id INTEGER PRIMARY KEY,
-                game TEXT NOT NULL DEFAULT 'magic',
-                scryfall_id TEXT NOT NULL,
-                finish TEXT NOT NULL CHECK (finish IN ('nonfoil', 'foil', 'etched')),
-                scanned_at TEXT NOT NULL,
-                undone_at TEXT,
-                FOREIGN KEY (game, scryfall_id)
-                    REFERENCES reference_cards (game, scryfall_id)
-            );
+"""
+            + _table_sql("collection") + ";\n"
+            + _table_sql("scan_history") + ";\n"
+            + """
             CREATE INDEX IF NOT EXISTS scan_history_reference
                 ON scan_history (game, scryfall_id);
             CREATE TABLE IF NOT EXISTS app_settings (
@@ -67,10 +51,81 @@ def open_database(path=config.DATABASE_PATH):
             );
             """
         )
+        _upgrade(connection)
     except sqlite3.Error:
         connection.close()
         raise
     return connection
+
+
+_FINISH_CHECK = "CHECK (finish IN ({}))".format(", ".join(f"'{code}'" for code in FINISH_CODES))
+_TABLES = {
+    "collection": """
+            CREATE TABLE IF NOT EXISTS {name} (
+                game TEXT NOT NULL DEFAULT 'magic',
+                scryfall_id TEXT NOT NULL,
+                finish TEXT NOT NULL DEFAULT 'nonfoil'
+                    {check},
+                quantity INTEGER NOT NULL DEFAULT 1 CHECK (quantity > 0),
+                date_first_added TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                date_last_scanned TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (game, scryfall_id, finish),
+                FOREIGN KEY (game, scryfall_id)
+                    REFERENCES reference_cards (game, scryfall_id)
+            )""",
+    "scan_history": """
+            CREATE TABLE IF NOT EXISTS {name} (
+                id INTEGER PRIMARY KEY,
+                game TEXT NOT NULL DEFAULT 'magic',
+                scryfall_id TEXT NOT NULL,
+                finish TEXT NOT NULL {check},
+                scanned_at TEXT NOT NULL,
+                undone_at TEXT,
+                FOREIGN KEY (game, scryfall_id)
+                    REFERENCES reference_cards (game, scryfall_id)
+            )""",
+}
+_COLUMNS = {
+    "collection": "game, scryfall_id, finish, quantity, date_first_added, date_last_scanned",
+    "scan_history": "id, game, scryfall_id, finish, scanned_at, undone_at",
+}
+
+
+def _table_sql(table, name=None):
+    return _TABLES[table].format(name=name or table, check=_FINISH_CHECK)
+
+
+def _upgrade(connection):
+    """Bring an older database up to date: add promo_types, widen the finish checks."""
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(reference_cards)")}
+    if "promo_types" not in columns:
+        with connection:
+            connection.execute(
+                "ALTER TABLE reference_cards ADD COLUMN promo_types TEXT NOT NULL DEFAULT '[]'")
+    stale = [
+        table for table in _TABLES
+        if _FINISH_CHECK not in connection.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()[0]
+    ]
+    if not stale:
+        return
+    # SQLite cannot alter a CHECK constraint: rebuild the table, keeping every row.
+    connection.execute("PRAGMA foreign_keys = OFF")
+    try:
+        with connection:
+            connection.execute("BEGIN IMMEDIATE")
+            for table in stale:
+                connection.execute(_table_sql(table, f"{table}_new"))
+                connection.execute(
+                    f"INSERT INTO {table}_new ({_COLUMNS[table]}) SELECT {_COLUMNS[table]} FROM {table}")
+                connection.execute(f"DROP TABLE {table}")
+                connection.execute(f"ALTER TABLE {table}_new RENAME TO {table}")
+            connection.execute("CREATE INDEX IF NOT EXISTS scan_history_reference "
+                               "ON scan_history (game, scryfall_id)")
+            if connection.execute("PRAGMA foreign_key_check").fetchone():
+                raise sqlite3.IntegrityError("Database upgrade found broken card references.")
+    finally:
+        connection.execute("PRAGMA foreign_keys = ON")
 
 
 @dataclass(frozen=True)
