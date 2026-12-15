@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 import updater
 
 
-def release(version="1.2.0", content=b"installer"):
+def release(version="99.0.0", content=b"installer"):
     return {
         "tag_name": f"v{version}",
         "assets": [{
@@ -41,7 +41,7 @@ class UpdaterTests(unittest.TestCase):
                 self.assertIsNone(updater.latest_update())
         with patch("updater.requests.get", return_value=response(release())):
             update = updater.latest_update()
-        self.assertEqual(update["version"], "1.2.0")
+        self.assertEqual(update["version"], "99.0.0")
         self.assertEqual(update["size"], len(b"installer"))
 
     def test_rejects_missing_checksum_and_untrusted_asset(self):
@@ -81,14 +81,14 @@ class UpdaterTests(unittest.TestCase):
 
     def test_update_requires_user_confirmation_before_download(self):
         with patch("sys.frozen", True, create=True), \
-             patch("updater.latest_update", return_value={"version": "1.2.0"}), \
+             patch("updater.latest_update", return_value={"version": "99.0.0"}), \
              patch("updater.update_screen", side_effect=[None, ord("n")]), \
              patch("updater.download_update") as download:
             self.assertFalse(updater.check_for_updates("test"))
         download.assert_not_called()
 
     def test_approved_update_closes_scanner_only_after_installer_starts(self):
-        update = {"version": "1.2.0"}
+        update = {"version": "99.0.0"}
         path = Path("update.exe")
         with patch("sys.frozen", True, create=True), \
              patch("updater.latest_update", return_value=update), \
@@ -143,7 +143,7 @@ class UpdaterTests(unittest.TestCase):
             path = Path(directory) / "update.exe"
             path.write_bytes(b"installer")
             with patch("sys.frozen", True, create=True), \
-                 patch("updater.latest_update", return_value={"version": "1.2.0"}), \
+                 patch("updater.latest_update", return_value={"version": "99.0.0"}), \
                  patch("updater.update_screen", side_effect=[None, ord("y"), None, None, None]) as screen, \
                  patch("updater.download_update", return_value=path), \
                  patch("updater.launch_update", side_effect=OSError("approval denied")):
