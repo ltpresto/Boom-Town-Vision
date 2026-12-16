@@ -3,19 +3,20 @@
 import cv2
 import numpy as np
 
-from finishes import FINISHES
+from finishes import ordered_finishes
 from ui_text import draw_text, fit_text
 
 PER_PAGE = 9
 
 
-def choose_foil_mode(window, current):
-    """Show the finish list; return the chosen code, or None for Esc or a closed window."""
-    pages = (len(FINISHES) + PER_PAGE - 1) // PER_PAGE
-    codes = [code for code, _ in FINISHES]
+def choose_foil_mode(window, current, counts=None):
+    """Show the finish list, special foils by printing count; return the chosen code or None."""
+    finishes = ordered_finishes(counts or {})
+    pages = (len(finishes) + PER_PAGE - 1) // PER_PAGE
+    codes = [code for code, _ in finishes]
     page = codes.index(current) // PER_PAGE if current in codes else 0
     while True:
-        entries = FINISHES[page * PER_PAGE:(page + 1) * PER_PAGE]
+        entries = finishes[page * PER_PAGE:(page + 1) * PER_PAGE]
         canvas = np.full((470, 800, 3), (35, 29, 24), dtype=np.uint8)
         labels = [
             ("Foil type for new scans", (20, 15), 30, (255, 255, 255), 0),

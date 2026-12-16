@@ -6,7 +6,8 @@ from unittest.mock import patch
 
 import inventory_sync
 from database import add_scan, open_database
-from finishes import FINISH_CODES, label, next_finish, printing_finishes
+from finishes import (FINISH_CODES, label, next_finish, ordered_finishes, printing_finishes,
+                      special_counts)
 from scan_workflow import ScanWorkflow
 
 OLD_SCHEMA = """
@@ -91,6 +92,17 @@ class SpecialFoilWorkflowTests(unittest.TestCase):
         return self.connection.execute(
             "SELECT scryfall_id, finish, quantity FROM collection ORDER BY scryfall_id, finish"
         ).fetchall()
+
+    def test_counts_order_special_foils_by_printings_after_the_basics(self):
+        add_card(self.connection, "surge2", "Another", '["foil"]', '["surgefoil", "boosterfun"]')
+        add_card(self.connection, "halo", "Halo Card", '["foil"]', '["halofoil"]')
+        counts = special_counts(self.connection)
+        self.assertEqual(counts, {"surgefoil": 2, "galaxyfoil": 1, "halofoil": 1})
+        codes = [code for code, _ in ordered_finishes(counts)]
+        self.assertEqual(codes[:5], ["nonfoil", "foil", "etched", "surgefoil", "galaxyfoil"])
+        self.assertEqual(codes[5], "halofoil")  # ties keep the list order
+        self.assertEqual(sorted(codes), sorted(FINISH_CODES))
+        self.assertEqual([c for c, _ in ordered_finishes({})], list(FINISH_CODES))
 
     def test_special_finish_is_stored(self):
         add_scan(self.connection, "surge", "surgefoil")

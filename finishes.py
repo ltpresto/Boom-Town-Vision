@@ -65,3 +65,18 @@ def next_finish(options, current):
     if current not in options:
         return options[0]
     return options[(options.index(current) + 1) % len(options)]
+
+
+def special_counts(connection):
+    """How many printings in the local card database come in each special foil."""
+    rows = connection.execute(
+        "SELECT j.value, COUNT(*) FROM reference_cards r, json_each(r.promo_types) j "
+        "WHERE r.game = 'magic' AND r.promo_types <> '[]' GROUP BY j.value"
+    )
+    return {code: count for code, count in rows if code in SPECIAL_FINISHES}
+
+
+def ordered_finishes(counts):
+    """Non-foil, foil and etched first, then special foils from most printings to fewest."""
+    specials = sorted(FINISHES[3:], key=lambda item: -counts.get(item[0], 0))
+    return list(FINISHES[:3]) + specials

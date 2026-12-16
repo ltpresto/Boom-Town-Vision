@@ -18,7 +18,7 @@ from camera import (
 from collection_menu import CollectionMenu, show_menu
 from confirmation import draw_candidates, load_previews
 from database import open_database
-from finishes import label as finish_label
+from finishes import label as finish_label, special_counts
 from foil_menu import choose_foil_mode
 import inventory_sync
 from inventory_settings import open_settings
@@ -108,6 +108,7 @@ def run():
         corners = None
         previews = []
         last_processed = float("-inf")
+        foil_counts = None
         sender = Sender(inventory_sync.database_file(connection))
         try:
             if sender.start():
@@ -275,7 +276,9 @@ def run():
                 elif key in (ord("f"), ord("F")):
                     workflow.toggle_finish(hold_present)
                 elif key in (ord("g"), ord("G")):
-                    chosen = choose_foil_mode(WINDOW, workflow.foil_mode)
+                    if foil_counts is None:  # counted once per session (~0.4 s)
+                        foil_counts = special_counts(connection)
+                    chosen = choose_foil_mode(WINDOW, workflow.foil_mode, foil_counts)
                     if chosen is not None:
                         workflow.set_foil_mode(chosen)
                     if not tracker.captured:  # same reset as after the collection menu

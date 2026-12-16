@@ -121,7 +121,7 @@ logs scans to a local collection after an automatic or manual match.
   surge foil → non-foil), from Scryfall's data. New holds start at the **G** foil
   type, or nonfoil when none is chosen.
 - **G**: choose a foil type (Surge, Galaxy, Textured, Gilded, Halo, Serialized and
-  every other Scryfall special foil) that every new scan is recorded as, for a stack
+  every other Scryfall special foil, most common first) that every new scan is recorded as, for a stack
   of the same foil. 1-9 choose, P/N change pages, 0 turns it off. The status bar
   shows the active type. The first launch after updating re-imports the card
   database once to load each printing's special foils.
