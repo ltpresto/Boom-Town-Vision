@@ -277,12 +277,16 @@ class MagicIdentifier:
 
     def identify(self, card_image, alternate_card_image=None):
         matches = self.identify_names(card_image)
+        # Only a title actually read from the card can be confirmed by its artwork;
+        # the fallbacks below always need the user's confirmation.
+        title_read = bool(matches)
         if (alternate_card_image is not None
                 and (not matches or matches[0][1] < config.BINDER_WEAK_TITLE_THRESHOLD)):
             dim_matches = self.identify_dim_binder_names(card_image)
             if dim_matches and (not matches or dim_matches[0][1] > matches[0][1]):
                 print("Title read using enhanced binder contrast; confirm carefully.", flush=True)
                 matches = dim_matches
+                title_read = False
         if not matches and alternate_card_image is not None:
             matches = self.identify_names(alternate_card_image)
             if matches:
@@ -295,9 +299,11 @@ class MagicIdentifier:
             if land_matches:
                 print("Title read from basic land type line; confirm carefully.", flush=True)
                 matches = land_matches
+                title_read = False
         if not matches:
             matches = self.identify_from_rules(card_image)
-        return rank_printings(card_image, matches, self.database_path)
+        return rank_printings(card_image, matches, self.database_path,
+                              art_confirmation=title_read)
 
     def summarize(self, matches, limit=3):
         """Group printings by card name for display; no printing is selected."""

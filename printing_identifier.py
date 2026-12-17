@@ -90,11 +90,11 @@ def reference_details_from_connection(connection, ids):
         placeholders = ",".join("?" for _ in batch)
         rows = connection.execute(
             "SELECT scryfall_id, name, set_code, set_name, collector_number, "
-            "layout, art_image_url, normal_image_url, card_faces FROM reference_cards "
+            "layout, art_image_url, normal_image_url, card_faces, promo FROM reference_cards "
             f"WHERE game = 'magic' AND scryfall_id IN ({placeholders})",
             batch,
         )
-        for card_id, name, set_code, set_name, number, layout, art, normal, faces in rows:
+        for card_id, name, set_code, set_name, number, layout, art, normal, faces, promo in rows:
             faces = json.loads(faces)
             urls = [art] if art else []
             urls.extend(
@@ -120,6 +120,7 @@ def reference_details_from_connection(connection, ids):
                 "collector_number": number, "layout": layout, "art_urls": urls,
                 "normal_urls": normal_urls,
                 "image_pairs": image_pairs,
+                "promo": bool(promo),
             }
     missing = set(ids) - details.keys()
     if missing:
@@ -216,7 +217,9 @@ class ArtCache:
         return result
 
 
-def rank_printings(card_image, name_matches, database_path):
+def rank_printings(card_image, name_matches, database_path, art_confirmation=False):
+    """Rank candidate printings. With art_confirmation (the title was read), a close
+    artwork match that no other printing comes near confirms the card."""
     if not name_matches:
         return []
     details = reference_details(database_path, [card_id for card_id, _ in name_matches])
@@ -233,7 +236,9 @@ def rank_printings(card_image, name_matches, database_path):
             if card_id in exact_ids:
                 scores[card_id] = score * (0.93 if len(exact_ids) == 1 else 0.75)
     else:
-        compare_artwork(card_image, name_matches, details, scores)
+        distances = compare_artwork(card_image, name_matches, details, scores)
+        if art_confirmation:
+            confirm_by_artwork(name_matches, details, distances, scores)
     return sorted(scores.items(), key=lambda item: (-item[1], item[0]))
 
 
@@ -247,6 +252,7 @@ def compare_artwork(card_image, name_matches, details, scores):
     color_incomplete = False
     primary_matched = False
     sleeve_scores = {}
+    distances = {}  # card_id -> closest primary artwork distance over every compared image
     try:
         for card_id, name_score in name_matches:
             card = details[card_id]
@@ -271,6 +277,9 @@ def compare_artwork(card_image, name_matches, details, scores):
                         similarity += config.ART_RGB_WEIGHT * rgb_similarity(art_color, reference_color)
                         score = name_score * (0.5 + 0.2 * similarity)
                         sleeve_scores[card_id] = max(sleeve_scores.get(card_id, 0), score)
+                for local_hash, _, _ in features[layout][:primary_count]:
+                    distance = int(local_hash - reference_hash)
+                    distances[card_id] = min(distances.get(card_id, 64), distance)
                 eligible = [
                     (local_hash - reference_hash, art_color, full_color)
                     for local_hash, art_color, full_color in features[layout][:primary_count]
@@ -326,3 +335,53 @@ def compare_artwork(card_image, name_matches, details, scores):
             "Warning: some full-card images were unavailable; compared artwork colors only.",
             file=sys.stderr, flush=True,
         )
+    return distances
+
+
+# Layouts whose artwork position is reliable enough to confirm a card.
+CONFIRMABLE_LAYOUTS = ("normal", "transform", "modal_dfc", "reversible_card")
+
+
+def confirm_by_artwork(name_matches, details, distances, scores):
+    """Raise one printing to a confident score when its artwork clearly matches.
+
+    Unrelated artwork is 20+ bits apart (of 64), so a close match confirms the
+    name independently of OCR. Every comparable candidate must have been
+    compared, and no printing with different art may come near. Printings that
+    share the art (reprints, promo copies) tie; if exactly one of them is a
+    regular set printing it is chosen, otherwise the choice stays with the user.
+    """
+    # Split cards are compared too (sideways), so a close one blocks confirmation,
+    # but their art position is too uncertain for them to be confirmed themselves.
+    comparable = [card_id for card_id, _ in name_matches
+                  if details[card_id]["layout"] in (*CONFIRMABLE_LAYOUTS, "split")
+                  and details[card_id]["image_pairs"]]
+    if not comparable or any(card_id not in distances for card_id in comparable):
+        return None
+    measured = sorted((distances[card_id], card_id) for card_id in comparable)
+    best_distance = measured[0][0]
+    if best_distance > config.ART_CONFIRM_MAX_DISTANCE:
+        return None
+    if any(details[card_id]["layout"] not in CONFIRMABLE_LAYOUTS
+           for distance, card_id in measured
+           if distance - best_distance < config.ART_CONFIRM_MIN_GAP):
+        return None
+    same_art = [card_id for distance, card_id in measured
+                if distance - best_distance <= config.ART_SAME_ART_TOLERANCE]
+    other = [distance for distance, _ in measured
+             if distance - best_distance > config.ART_SAME_ART_TOLERANCE]
+    if other and other[0] - best_distance < config.ART_CONFIRM_MIN_GAP:
+        return None
+    if len(same_art) > 1:
+        regular = [card_id for card_id in same_art if not details[card_id].get("promo")]
+        if len(regular) != 1:
+            return None
+        chosen = regular[0]
+        # Promo copies with the same art stay possible, but below the margin.
+        score = config.ART_CONFIRMED_SCORE - 0.03
+    else:
+        chosen = same_art[0]
+        score = config.ART_CONFIRMED_SCORE
+    score -= 0.003 * best_distance
+    scores[chosen] = max(scores[chosen], score)
+    return chosen

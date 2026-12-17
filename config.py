@@ -74,6 +74,14 @@ ART_HASH_MAX_DISTANCE = 16
 ART_RGB_WEIGHT = 0.25
 ART_MAX_DOWNLOADS_PER_SCAN = 24
 ART_CACHE_DIR = DATA_DIR / "art_cache"
+# Artwork confirmation (only when the title was read): the closest printing's art
+# must be within ART_CONFIRM_MAX_DISTANCE bits of 64, every printing with other art
+# at least ART_CONFIRM_MIN_GAP further away. Measured on webcam captures: right art
+# 2-12, wrong art 20+. Printings within ART_SAME_ART_TOLERANCE share the art.
+ART_CONFIRM_MAX_DISTANCE = 12
+ART_CONFIRM_MIN_GAP = 10
+ART_SAME_ART_TOLERANCE = 4
+ART_CONFIRMED_SCORE = 0.97
 
 AUTO_LOG_CONFIDENCE = 0.90
 AUTO_LOG_MIN_MARGIN = 0.10

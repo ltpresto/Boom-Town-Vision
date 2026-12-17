@@ -257,6 +257,19 @@ help when a sleeve changes the card's position within the outline.
 Images are downloaded on demand and cached in the Git-ignored `data\art_cache`
 folder; the webcam image is not uploaded. The first comparison may take time.
 
+When the title was read, the artwork can also confirm the card on its own:
+unrelated artwork is far from the scan (20+ of 64 hash bits on webcam captures),
+the right artwork is close (2-12). If one printing's artwork is that close and
+every printing with different artwork is clearly further away, it is scored
+about 92-96% and is added automatically. Printings that share the artwork
+(reprints and promo copies) can't be told apart this way: if exactly one of them
+is a regular set printing, it is chosen and the promo copies stay below it;
+otherwise you choose. Rooms and other split cards, and names guessed from the
+rules text, the land type line, or a binder fallback, are never confirmed this
+way. Every candidate must have been compared, so a card with many printings may
+need confirmation until their images are cached. The limits are
+`ART_CONFIRM_*` in `config.py`.
+
 Scores are heuristic ranking signals, **not calibrated probabilities**. Artwork
 is not unique to a printing, and foil, alternate frames, older frames, blurry
 text, and unusual layouts can be difficult to distinguish. Suggestions may be

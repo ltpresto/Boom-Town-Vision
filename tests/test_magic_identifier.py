@@ -122,7 +122,7 @@ class MagicIdentifierTests(unittest.TestCase):
         with patch.object(self.identifier, "identify_names", return_value=[]), \
              patch.object(self.identifier, "identify_basic_land_type", return_value=[]), \
              patch("magic_identifier.read_rules", return_value=readings), \
-             patch("magic_identifier.rank_printings", side_effect=lambda image, matches, path: matches):
+             patch("magic_identifier.rank_printings", side_effect=lambda image, matches, path, **_: matches):
             matches = self.identifier.identify(self.image)
         self.assertEqual({card_id for card_id, _ in matches}, {"murder-1", "murder-2"})
         self.assertTrue(all(score == 0.70 for _, score in matches))
@@ -140,7 +140,7 @@ class MagicIdentifierTests(unittest.TestCase):
     def test_rules_fallback_does_not_override_identified_title(self):
         with patch.object(self.identifier, "identify_names", return_value=[("other", 1.0)]), \
              patch("magic_identifier.read_rules") as rules, \
-             patch("magic_identifier.rank_printings", side_effect=lambda image, matches, path: matches):
+             patch("magic_identifier.rank_printings", side_effect=lambda image, matches, path, **_: matches):
             self.assertEqual(self.identifier.identify(self.image), [("other", 1.0)])
         rules.assert_not_called()
 
@@ -158,7 +158,7 @@ class MagicIdentifierTests(unittest.TestCase):
         alternate = np.ones_like(self.image)
         with patch.object(self.identifier, "identify_names",
                           return_value=[("other", 1.0)]) as identify_names, \
-             patch("magic_identifier.rank_printings", side_effect=lambda image, matches, path: matches):
+             patch("magic_identifier.rank_printings", side_effect=lambda image, matches, path, **_: matches):
             self.assertEqual(self.identifier.identify(self.image, alternate), [("other", 1.0)])
         identify_names.assert_called_once()
 
@@ -167,7 +167,7 @@ class MagicIdentifierTests(unittest.TestCase):
         with patch.object(self.identifier, "identify_names", return_value=[("other", 0.6)]), \
              patch("magic_identifier.read_titles", side_effect=[["Murder", "Murder"], ["", ""]]), \
              patch.object(self.identifier, "identify_basic_land_type", return_value=[]), \
-             patch("magic_identifier.rank_printings", side_effect=lambda image, matches, path: matches):
+             patch("magic_identifier.rank_printings", side_effect=lambda image, matches, path, **_: matches):
             matches = self.identifier.identify(self.image, alternate)
         self.assertIn(matches[0][0], {"murder-1", "murder-2"})
         self.assertLess(matches[0][1], config.AUTO_LOG_CONFIDENCE)
@@ -201,12 +201,12 @@ class MagicIdentifierTests(unittest.TestCase):
         readings = [["Basic Land - Island", "Basie Land - Island"], ["", ""]]
         with patch.object(self.identifier, "identify_names", return_value=[("other", 0.7)]), \
              patch("magic_identifier.read_titles", side_effect=readings), \
-             patch("magic_identifier.rank_printings", side_effect=lambda image, matches, path: matches):
+             patch("magic_identifier.rank_printings", side_effect=lambda image, matches, path, **_: matches):
             matches = self.identifier.identify(self.image)
         self.assertEqual({card_id for card_id, _ in matches}, {"island-1", "island-2"})
         with patch.object(self.identifier, "identify_names", return_value=[("other", 1.0)]), \
              patch.object(self.identifier, "identify_basic_land_type") as land, \
-             patch("magic_identifier.rank_printings", side_effect=lambda image, matches, path: matches):
+             patch("magic_identifier.rank_printings", side_effect=lambda image, matches, path, **_: matches):
             self.assertEqual(self.identifier.identify(self.image), [("other", 1.0)])
         land.assert_not_called()
 
