@@ -21,6 +21,10 @@ def setUpModule():
     silence = patch.object(main.sounds, "play")
     silence.start()
     unittest.addModuleCleanup(silence.stop)
+    # The one-time improvement-data question is covered in test_feedback.
+    no_question = patch.object(main, "ask_consent", return_value=False)
+    no_question.start()
+    unittest.addModuleCleanup(no_question.stop)
 
 
 class CameraWorkflowTests(unittest.TestCase):

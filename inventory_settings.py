@@ -7,6 +7,7 @@ address and token can be pasted. Scanning is paused while it is open.
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
+import feedback
 import inventory_sync
 
 
@@ -17,13 +18,14 @@ class InventorySettings:
     def __init__(self, connection, root=None):
         self.connection = connection
         self.root = root or tk.Tk()
-        self.root.title("BOOM TOWN VISION - Inventory")
+        self.root.title("BOOM TOWN VISION - Settings")
         self.root.resizable(False, False)
         conf = inventory_sync.settings(connection) or {}
         self.url = tk.StringVar(value=conf.get("url") or inventory_sync._get(connection, "inventory_url") or "")
         self.token = tk.StringVar()
         self.ca_file = tk.StringVar(value=conf.get("ca_file") or "")
         self.auto_add = tk.BooleanVar(value=inventory_sync.auto_add_enabled(connection))
+        self.share = tk.BooleanVar(value=bool(feedback.consent(connection)))
         self.status = tk.StringVar()
         self._build()
         self.refresh()
@@ -54,8 +56,17 @@ class InventorySettings:
         ttk.Label(frame, text="Only needed for https://localhost (Caddy's root.crt).",
                   foreground="#666").grid(row=8, column=1, columnspan=2, sticky="w", padx=10)
 
+        ttk.Separator(frame).grid(row=9, column=0, columnspan=3, sticky="ew", pady=6)
+        ttk.Checkbutton(frame, text="Share scan data to help improve the scanner",
+                        variable=self.share, command=self.toggle_share).grid(
+            row=10, column=0, columnspan=3, sticky="w", **PAD)
+        ttk.Label(frame, foreground="#666", justify="left", wraplength=460,
+                  text="Sends each scan's card picture and results to the developer "
+                       "(inventory.boomtowncards.com). Turning it off deletes anything not yet sent.").grid(
+            row=11, column=0, columnspan=3, sticky="w", padx=10)
+
         buttons = ttk.Frame(frame)
-        buttons.grid(row=9, column=0, columnspan=3, sticky="ew", pady=(12, 0))
+        buttons.grid(row=12, column=0, columnspan=3, sticky="ew", pady=(12, 0))
         self.connect_button = ttk.Button(buttons, text="Connect", command=self.connect)
         self.connect_button.pack(side="left", padx=4)
         self.disconnect_button = ttk.Button(buttons, text="Disconnect", command=self.disconnect)
@@ -113,6 +124,9 @@ class InventorySettings:
     def toggle_auto_add(self):
         inventory_sync.set_auto_add(self.connection, self.auto_add.get())
         self.refresh()
+
+    def toggle_share(self):
+        feedback.set_consent(self.connection, self.share.get())
 
     def retry(self):
         count = inventory_sync.retry_failed(self.connection)

@@ -20,8 +20,10 @@ from confirmation import draw_candidates, load_previews
 from database import open_database
 from finishes import label as finish_label, special_counts
 from foil_menu import choose_foil_mode
+import feedback
 import inventory_sync
 import sounds
+from feedback import ask_consent
 from inventory_settings import open_settings
 from inventory_sync import Sender
 from detection import detect_card, expanded_card_corners, flatten_card
@@ -80,7 +82,7 @@ def draw_frame(frame, corners, workflow, previews, scan_mode="normal", inventory
             controls = f"1-3/Enter: choose | S: skip | F: foil | G: foil type | U: undo | M: menu | Q: quit"
     else:
         sound = "V: mute" if sound_on else "V: unmute"
-        controls = f"T: mode | F: foil | G: foil type | U: undo | M: menu | I: inventory | K: camera | {sound} | B: update | Q: quit"
+        controls = f"T: mode | F: foil | G: foil type | U: undo | M: menu | I: settings | K: camera | {sound} | B: update | Q: quit"
         if scan_mode != "normal":
             controls = f"Space: scan | {controls}"
     labels = [
@@ -127,6 +129,7 @@ def run():
         last_processed = float("-inf")
         foil_counts = None
         sender = Sender(inventory_sync.database_file(connection))
+        feedback_sender = feedback.Sender(inventory_sync.database_file(connection))
         try:
             if sender.start():
                 print("Inventory sync is on; logged scans are sent after "
@@ -141,6 +144,9 @@ def run():
                 if camera is None:
                     return
             camera_mirrored = saved_camera_mirrored(connection)
+            if feedback.consent(connection) is None and ask_consent(WINDOW, connection) is None:
+                return  # window closed while asking
+            feedback_sender.start()
             while True:
                 ok, frame = camera.read()
                 if not ok or frame is None:
@@ -180,13 +186,15 @@ def run():
                             if cv2.waitKey(1) & 0xFF in (ord("q"), ord("Q"), 27):
                                 break
                             if scan_mode == "normal":
-                                matches = identify(crop)
+                                trace = {}
+                                matches = identify(crop, trace=trace)
                             else:
                                 expanded = expanded_card_corners(
                                     frame, corners, config.BINDER_CROP_MARGIN
                                 )
                                 alternate = flatten_card(frame, expanded) if expanded is not None else None
-                                matches = identify(crop, alternate_card_image=alternate)
+                                trace = {}
+                                matches = identify(crop, alternate_card_image=alternate, trace=trace)
                             details = reference_details(
                                 config.DATABASE_PATH, [card_id for card_id, _ in matches[:3]]
                             )
@@ -199,6 +207,10 @@ def run():
                                     flush=True,
                                 )
                             workflow.process(matches, details)
+                            report = feedback.build_report(scan_mode, frame.shape, matches, details,
+                                                           trace, workflow)
+                            workflow.attach_feedback(feedback.record(connection, crop, report),
+                                                     report["outcome"] == "auto_added")
                             if sound_on:
                                 sounds.play("confirm" if workflow.pending else
                                             "added" if matches else "nomatch")
@@ -267,7 +279,7 @@ def run():
                     if workflow.pending:
                         workflow.status = "Choose or skip the current match before opening inventory settings"
                         continue
-                    workflow.status = "Inventory settings open - scanning paused"
+                    workflow.status = "Settings open - scanning paused"
                     cv2.imshow(WINDOW, draw_frame(frame, corners, workflow, previews, scan_mode,
                                                   inventory_label, sound_on))
                     cv2.waitKey(1)
@@ -326,6 +338,7 @@ def run():
                     break
         finally:
             sender.stop()
+            feedback_sender.stop()
             if camera is not None:
                 camera.release()
             cv2.destroyAllWindows()

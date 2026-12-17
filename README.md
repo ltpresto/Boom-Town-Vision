@@ -130,7 +130,8 @@ logs scans to a local collection after an automatic or manual match.
   rising beeps when you need to choose, and a low beep when nothing matched, so a
   stack can be scanned without watching the screen. The choice is remembered.
 - **M**: open the collection menu.
-- **I**: open inventory settings: connect to Card Inventory and turn
+- **I**: open settings: share improvement data on or off (see below), connect
+  to Card Inventory and turn
   automatic adding of scanned cards on or off. Scanning pauses while it is open.
 - **B**: check for a software update in the installed app.
 - **K**: change cameras. Press a number from **0** to **9** to try that
@@ -359,6 +360,29 @@ using the same key, so a card is never added twice. A card whose set isn't in
 the inventory's catalog is rejected: import the set there, then run
 `--retry-inventory`. `--inventory-status` shows what was sent, and
 `--disconnect-inventory` turns sending off.
+
+## Improvement data (opt-in)
+
+On first launch the scanner asks once whether to share scan data with the
+developer. Nothing is collected or sent unless you press **Y**. Change it any
+time with **I** (settings); turning it off deletes anything not yet sent.
+
+When sharing is on, each scan sends to `inventory.boomtowncards.com`:
+
+- the flattened picture of the card the scanner cropped (only the card, as a
+  JPEG of about 60 KB),
+- how the card was identified and the top candidates with their scores and
+  artwork checks,
+- what you did next: kept it, picked another candidate (and which), skipped,
+  undid, or changed the finish.
+
+A random install number groups one computer's scans. No name, account,
+inventory token, collection, or other file is sent, and the server keeps no IP
+addresses. Reports wait about a minute (`FEEDBACK_SEND_DELAY_SECONDS`) so your
+choice is included, and wait locally (at most 300) while offline.
+
+The receiving side is Card Inventory's `POST /scanner/feedback`; owners and
+admins download or delete the data under **Admin → Scanner feedback**.
 
 ## Tests
 

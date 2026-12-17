@@ -225,7 +225,7 @@ class ArtCache:
         return result
 
 
-def rank_printings(card_image, name_matches, database_path, art_confirmation=False):
+def rank_printings(card_image, name_matches, database_path, art_confirmation=False, trace=None):
     """Rank candidate printings. With art_confirmation (the title was read), a close
     artwork match that no other printing comes near confirms the card."""
     if not name_matches:
@@ -245,8 +245,13 @@ def rank_printings(card_image, name_matches, database_path, art_confirmation=Fal
                 scores[card_id] = score * (0.93 if len(exact_ids) == 1 else 0.75)
     else:
         evidence = compare_artwork(card_image, name_matches, details, scores)
-        if art_confirmation:
-            confirm_by_artwork(name_matches, details, evidence, scores)
+        chosen = (confirm_by_artwork(name_matches, details, evidence, scores)
+                  if art_confirmation else None)
+        if trace is not None:
+            trace["evidence"] = evidence
+            trace["confirmed"] = chosen
+    if trace is not None:
+        trace["collector_match"] = bool(exact_ids)
     return sorted(scores.items(), key=lambda item: (-item[1], item[0]))
 
 

@@ -102,4 +102,8 @@ CONFIRMATION_FLASH_SECONDS = 2.0
 # Card Inventory sync (only when connected): wait this long after a scan, or after
 # its foil toggle, before sending it, so F and U still apply locally first.
 INVENTORY_SEND_DELAY_SECONDS = 30
+# Improvement data (only with the user's consent, see feedback.py): where reports go, and how long
+# a report waits so the user's choice, finish change or undo is included.
+FEEDBACK_URL = "https://inventory.boomtowncards.com/scanner/feedback"
+FEEDBACK_SEND_DELAY_SECONDS = 60
 UI_FONT_PATH = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts" / "times.ttf"

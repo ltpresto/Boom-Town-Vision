@@ -156,14 +156,18 @@ class MagicIdentifier:
 
     def identify_names(self, card_image):
         """Return printing IDs ranked by name similarity and OCR agreement."""
+        self.names_method = "title"
         matches = self.rank_readings(read_titles(card_image), self.names)
         if matches:
             return matches
 
         if all(self.split_names):
+            self.names_method = "split_title"
             matches = self.identify_split_names(card_image)
             if matches:
                 return matches
+
+        self.names_method = "sleeve_title"
 
         sleeve_matches = self.rank_readings(
             read_titles(card_image, config.SLEEVE_NAME_OCR_REGION), self.names
@@ -275,8 +279,11 @@ class MagicIdentifier:
         print("Title unreadable; suggesting a name found in the rules text. Confirm carefully.", flush=True)
         return [(printing_id, 0.70) for printing_id in self.names[agreed[0]]]
 
-    def identify(self, card_image, alternate_card_image=None):
+    def identify(self, card_image, alternate_card_image=None, trace=None):
+        """trace: optional dict that receives how the card was identified (for improvement data)."""
+        trace = {} if trace is None else trace
         matches = self.identify_names(card_image)
+        trace["method"] = getattr(self, "names_method", "title") if matches else None
         # Only a title actually read from the card can be confirmed by its artwork;
         # the fallbacks below always need the user's confirmation.
         title_read = bool(matches)
@@ -287,6 +294,7 @@ class MagicIdentifier:
                 print("Title read using enhanced binder contrast; confirm carefully.", flush=True)
                 matches = dim_matches
                 title_read = False
+                trace["method"] = "binder_contrast"
         if not matches and alternate_card_image is not None:
             matches = self.identify_names(alternate_card_image)
             if matches:
@@ -294,16 +302,20 @@ class MagicIdentifier:
                 matches = [(card_id, score * config.BINDER_TITLE_SCORE_FACTOR)
                            for card_id, score in matches]
                 card_image = alternate_card_image
+                trace["method"] = "binder_wide_crop"
         if not matches or matches[0][1] < config.BASIC_LAND_RETRY_THRESHOLD:
             land_matches = self.identify_basic_land_type(card_image)
             if land_matches:
                 print("Title read from basic land type line; confirm carefully.", flush=True)
                 matches = land_matches
                 title_read = False
+                trace["method"] = "land_type_line"
         if not matches:
             matches = self.identify_from_rules(card_image)
+            if matches:
+                trace["method"] = "rules_text"
         return rank_printings(card_image, matches, self.database_path,
-                              art_confirmation=title_read)
+                              art_confirmation=title_read, trace=trace)
 
     def summarize(self, matches, limit=3):
         """Group printings by card name for display; no printing is selected."""
@@ -326,5 +338,5 @@ def get_identifier():
     return _identifier
 
 
-def identify(card_image, alternate_card_image=None):
-    return get_identifier().identify(card_image, alternate_card_image)
+def identify(card_image, alternate_card_image=None, trace=None):
+    return get_identifier().identify(card_image, alternate_card_image, trace)

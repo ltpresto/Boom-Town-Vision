@@ -4,6 +4,7 @@ import math
 import time
 
 import config
+import feedback
 import inventory_sync
 from finishes import label as finish_label, next_finish, printing_finishes
 from database import add_scan, change_scan_finish, undo_scan
@@ -27,6 +28,14 @@ class ScanWorkflow:
         self.hold_scan = None
         self.status = "Show a card to the camera"
         self.flash_until = 0.0
+        self.feedback_id = None  # improvement-data report of the latest scan, if sharing
+        self.feedback_by_history = {}
+
+    def attach_feedback(self, report_id, auto_added):
+        """Link the latest scan's report so the user's next actions are added to it."""
+        self.feedback_id = report_id
+        if report_id is not None and auto_added and self.history:
+            self.feedback_by_history[self.history[-1][0].history_id] = report_id
 
     def start_hold(self):
         self.hold_scan = None
@@ -144,13 +153,21 @@ class ScanWorkflow:
         if not candidates or index >= len(candidates) or index < 0:
             self.status = "No candidate at that number"
             return
-        self._log(candidates[index][0], hold_present)
+        source = "all_printings" if self.browsing_printings else "suggestions"
+        card_id = candidates[index][0]
+        self._log(card_id, hold_present)
+        if self.feedback_id is not None:
+            feedback.update(self.connection, self.feedback_id, outcome="picked",
+                            picked_scryfall_id=card_id, picked_rank=index + 1,
+                            picked_from=source, finish=self.history[-1][0].finish)
+            self.feedback_by_history[self.history[-1][0].history_id] = self.feedback_id
 
     def skip(self, hold_present=False):
         if self.pending:
             self._clear_confirmation()
             self.status = "Skipped - nothing added"
             self.flash_until = 0.0
+            feedback.update(self.connection, self.feedback_id, outcome="skipped")
             if not hold_present:
                 self.finish = self.foil_mode
             print(self.status, flush=True)
@@ -185,6 +202,8 @@ class ScanWorkflow:
                 self.history[-1] = (updated, card)
                 self.hold_scan = updated
                 self.status = f"Last scan changed to {finish_label(new_finish)}"
+                feedback.update(self.connection,
+                                self.feedback_by_history.get(updated.history_id), finish=new_finish)
                 if inventory_sync.change_finish(self.connection, updated.history_id, new_finish) not in (None, "pending"):
                     self.status += " - already sent to inventory; fix it there"
                 print(self.status, flush=True)
@@ -203,6 +222,8 @@ class ScanWorkflow:
         if self.hold_scan == scan:
             self.hold_scan = None
         self.status = f"Undone: {card['name']} ({finish_label(scan.finish)})"
+        feedback.update(self.connection, self.feedback_by_history.pop(scan.history_id, None),
+                        undone=True)
         if inventory_sync.cancel(self.connection, scan.history_id) in ("sending", "sent"):
             self.status += " - already sent to inventory; remove it there"
         self.flash_until = 0.0
