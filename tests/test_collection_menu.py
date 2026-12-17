@@ -46,6 +46,14 @@ class CollectionMenuTests(unittest.TestCase):
         menu.switch("collection")
         self.assertEqual(menu.page, 0)
 
+    def test_collection_counts_cards_including_duplicates(self):
+        add_scan(self.connection, "0")
+        add_scan(self.connection, "0")
+        add_scan(self.connection, "1", "foil")
+        menu = CollectionMenu(self.connection)
+        menu.refresh()
+        self.assertEqual((menu.total, menu.cards), (2, 3))
+
     def test_history_persists_finish_corrections_and_marks_undo(self):
         first = add_scan(self.connection, "0")
         second = add_scan(self.connection, "0")

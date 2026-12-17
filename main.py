@@ -21,6 +21,7 @@ from database import open_database
 from finishes import label as finish_label, special_counts
 from foil_menu import choose_foil_mode
 import inventory_sync
+import sounds
 from inventory_settings import open_settings
 from inventory_sync import Sender
 from detection import detect_card, expanded_card_corners, flatten_card
@@ -28,7 +29,7 @@ from magic_identifier import get_identifier, identify
 from printing_identifier import reference_details
 from scan_workflow import ScanWorkflow
 from tracker import BinderTracker, SteadyTracker
-from ui_text import draw_text, fit_text
+from ui_text import draw_text, fit_text, load_font
 from updater import check_for_updates
 
 
@@ -44,7 +45,14 @@ def save_capture(image):
 WINDOW = "BOOM TOWN VISION - Card Scanner"
 
 
-def draw_frame(frame, corners, workflow, previews, scan_mode="normal", inventory_label=None):
+def make_tracker(scan_mode, armed=True):
+    if scan_mode == "normal":
+        return SteadyTracker()
+    return BinderTracker(automatic=scan_mode == "binder_auto", armed=armed)
+
+
+def draw_frame(frame, corners, workflow, previews, scan_mode="normal", inventory_label=None,
+               sound_on=True):
     width = 800
     height = max(1, round(frame.shape[0] * width / frame.shape[1]))
     display = cv2.resize(frame, (width, height))
@@ -58,27 +66,36 @@ def draw_frame(frame, corners, workflow, previews, scan_mode="normal", inventory
                   "binder_auto": "Binder auto"}[scan_mode]
     status = fit_text(f"{mode_label}: {workflow.status}", 22, width - 24)
     color = (0, 255, 0) if time.monotonic() < workflow.flash_until else (255, 255, 255)
-    finish = finish_label(workflow.finish)
+    finish = f"Finish: {finish_label(workflow.finish)}"
     if workflow.foil_mode != "nonfoil":
-        finish += f" (G: {finish_label(workflow.foil_mode)})"
+        finish += f"   (G foil mode: {finish_label(workflow.foil_mode)})"
+    # Foil finishes in gold so a wrong finish stands out before the scan is logged.
+    finish_color = (255, 255, 255) if workflow.finish == "nonfoil" else (80, 215, 255)
     if workflow.pending:
         if workflow.browsing_printings:
-            controls = f"1-3: choose | P/N: pages | 4/Esc: back | S: skip | F: foil | G: foil type | U: undo | M: menu | Q: quit | {finish}"
+            controls = f"1-3: choose | P/N: pages | 4/Esc: back | S: skip | F: foil | G: foil type | U: undo | M: menu | Q: quit"
         elif workflow.printings:
-            controls = f"1-3/Enter: choose | 4: all printings | S: skip | F: foil | G: foil type | U: undo | M: menu | Q: quit | {finish}"
+            controls = f"1-3/Enter: choose | 4: all printings | S: skip | F: foil | G: foil type | U: undo | M: menu | Q: quit"
         else:
-            controls = f"1-3/Enter: choose | S: skip | F: foil | G: foil type | U: undo | M: menu | Q: quit | {finish}"
+            controls = f"1-3/Enter: choose | S: skip | F: foil | G: foil type | U: undo | M: menu | Q: quit"
     else:
-        controls = f"T: mode | F: foil | G: foil type | U: undo | M: menu | I: inventory | K: camera | B: update | Q: quit | {finish}"
+        sound = "V: mute" if sound_on else "V: unmute"
+        controls = f"T: mode | F: foil | G: foil type | U: undo | M: menu | I: inventory | K: camera | {sound} | B: update | Q: quit"
         if scan_mode != "normal":
             controls = f"Space: scan | {controls}"
     labels = [
         (status, (12, 5), 22, color, 2),
         (fit_text(controls, 16, width - 24), (12, 32), 16, (255, 255, 255), 2),
+        (fit_text(finish, 18, width - 24), (12, 54), 18, finish_color, 2),
     ]
     if inventory_label:
         on = inventory_label.endswith("ON")
         labels.append((inventory_label, (12, height - 26), 16, (0, 255, 0) if on else (180, 180, 180), 2))
+    added = len(workflow.history)
+    if added:
+        session = f"This session: {added} card{'s' if added != 1 else ''}"
+        x = width - 12 - round(load_font(16).getlength(session))
+        labels.append((session, (x, height - 26), 16, (255, 255, 255), 2))
     display = draw_text(display, labels)
     if workflow.pending:
         panel = draw_candidates(workflow.displayed_candidates, workflow.details, previews, width)
@@ -101,8 +118,8 @@ def run():
         menu = CollectionMenu(connection)
         camera = None
         scan_mode = saved_scan_mode(connection)
-        tracker = (SteadyTracker() if scan_mode == "normal" else
-                   BinderTracker(automatic=scan_mode == "binder_auto"))
+        tracker = make_tracker(scan_mode)
+        sound_on = sounds.enabled(connection)
         if scan_mode == "binder_manual":
             workflow.status = "Center a card and press Space"
         corners = None
@@ -158,7 +175,8 @@ def run():
                             path = save_capture(crop)
                             print(f"Saved: {path}", flush=True)
                             workflow.status = "Reading card... please wait"
-                            cv2.imshow(WINDOW, draw_frame(frame, corners, workflow, [], scan_mode))
+                            cv2.imshow(WINDOW, draw_frame(frame, corners, workflow, [], scan_mode,
+                                                          inventory_label, sound_on))
                             if cv2.waitKey(1) & 0xFF in (ord("q"), ord("Q"), 27):
                                 break
                             if scan_mode == "normal":
@@ -181,13 +199,16 @@ def run():
                                     flush=True,
                                 )
                             workflow.process(matches, details)
+                            if sound_on:
+                                sounds.play("confirm" if workflow.pending else
+                                            "added" if matches else "nomatch")
                             if not matches and scan_mode != "normal":
                                 workflow.status = "No match - adjust and press Space to retry"
                             if workflow.pending:
                                 previews = load_candidate_previews(frame, corners, workflow, scan_mode)
 
                 cv2.imshow(WINDOW, draw_frame(frame, corners, workflow, previews, scan_mode,
-                                              inventory_label))
+                                              inventory_label, sound_on))
                 key = cv2.waitKey(1) & 0xFF
                 hold_present = tracker.captured and corners is not None
                 if key == 27 and workflow.browsing_printings:
@@ -203,9 +224,7 @@ def run():
                     was_captured = tracker.captured
                     scan_mode = SCAN_MODES[(SCAN_MODES.index(scan_mode) + 1) % len(SCAN_MODES)]
                     save_scan_mode(connection, scan_mode)
-                    tracker = (SteadyTracker() if scan_mode == "normal" else
-                               BinderTracker(automatic=scan_mode == "binder_auto",
-                                             armed=not was_captured))
+                    tracker = make_tracker(scan_mode, armed=not was_captured)
                     tracker.captured = was_captured
                     workflow.release_hold()
                     workflow.status = ("Center a card and press Space" if scan_mode == "binder_manual"
@@ -238,9 +257,7 @@ def run():
                     if camera is None:
                         break
                     camera_mirrored = saved_camera_mirrored(connection)
-                    tracker = (SteadyTracker() if scan_mode == "normal" else
-                               BinderTracker(automatic=scan_mode == "binder_auto",
-                                             armed=not was_captured))
+                    tracker = make_tracker(scan_mode, armed=not was_captured)
                     tracker.captured = was_captured
                     workflow.release_hold()
                     workflow.status = f"Camera {camera_index} selected - show a card"
@@ -252,7 +269,7 @@ def run():
                         continue
                     workflow.status = "Inventory settings open - scanning paused"
                     cv2.imshow(WINDOW, draw_frame(frame, corners, workflow, previews, scan_mode,
-                                                  inventory_label))
+                                                  inventory_label, sound_on))
                     cv2.waitKey(1)
                     open_settings(connection)
                     if sender.start():
@@ -261,18 +278,12 @@ def run():
                     workflow.status = "Inventory settings closed"
                     if inventory_label:
                         print(inventory_label, flush=True)
-                    if not tracker.captured:  # same reset as after the collection menu
-                        tracker.anchor = None
-                        tracker.steady_since = None
-                        tracker.missing_since = None
+                    tracker.reset_steady()
                     last_processed = float("-inf")
                 elif key in (ord("m"), ord("M")):
                     if show_menu(menu, WINDOW):
                         break
-                    if not tracker.captured:
-                        tracker.anchor = None
-                        tracker.steady_since = None
-                        tracker.missing_since = None
+                    tracker.reset_steady()
                 elif key in (ord("f"), ord("F")):
                     workflow.toggle_finish(hold_present)
                 elif key in (ord("g"), ord("G")):
@@ -281,10 +292,13 @@ def run():
                     chosen = choose_foil_mode(WINDOW, workflow.foil_mode, foil_counts)
                     if chosen is not None:
                         workflow.set_foil_mode(chosen)
-                    if not tracker.captured:  # same reset as after the collection menu
-                        tracker.anchor = None
-                        tracker.steady_since = None
-                        tracker.missing_since = None
+                    tracker.reset_steady()
+                elif key in (ord("v"), ord("V")):
+                    sound_on = not sound_on
+                    sounds.set_enabled(connection, sound_on)
+                    workflow.status = "Sound on" if sound_on else "Sound off"
+                    if sound_on:
+                        sounds.play("added")
                 elif key in (ord("u"), ord("U")):
                     workflow.undo()
                 elif key in (ord("s"), ord("S")):

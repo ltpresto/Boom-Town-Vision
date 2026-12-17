@@ -17,12 +17,15 @@ class CollectionMenu:
         self.view = "collection"
         self.page = 0
         self.total = 0
+        self.cards = 0
         self.pages = 1
         self.rows = []
 
     def refresh(self):
         table = "collection" if self.view == "collection" else "scan_history"
         self.total = self.connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+        self.cards = self.connection.execute(
+            "SELECT COALESCE(SUM(quantity), 0) FROM collection").fetchone()[0]
         self.pages = max(1, (self.total + PAGE_SIZE - 1) // PAGE_SIZE)
         self.page = min(self.page, self.pages - 1)
         offset = self.page * PAGE_SIZE
@@ -50,7 +53,8 @@ class CollectionMenu:
             (title, (20, 10), 30, (255, 255, 255), 0),
             ("C: Collection | H: History | P/N: Previous/Next | M/Esc: Back | Q: Quit",
              (20, 52), 18, (225, 225, 225), 0),
-            (f"Page {self.page + 1} of {self.pages}   |   {self.total} entries",
+            (f"Page {self.page + 1} of {self.pages}   |   {self.total} entries"
+             + (f"   |   {self.cards} cards" if self.view == "collection" else ""),
              (20, 80), 18, (200, 200, 200), 0),
         ]
         if not self.rows:

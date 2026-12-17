@@ -4,6 +4,8 @@ import os
 import sys
 from pathlib import Path
 
+from app_version import VERSION
+
 CAMERA_INDEX = 0
 CAMERA_WIDTH = 1920
 CAMERA_HEIGHT = 1080
@@ -45,7 +47,7 @@ SCRYFALL_CACHE_PATH = DATA_DIR / "scryfall-default-cards.jsonl.gz"
 SCRYFALL_MAX_AGE_DAYS = 30
 SCRYFALL_BULK_DATA_URL = "https://api.scryfall.com/bulk-data"
 SCRYFALL_REQUEST_DELAY_SECONDS = 0.1
-SCRYFALL_USER_AGENT = "BoomTownVision/0.1 (https://github.com/ltpresto/Boom-Town-Vision)"
+SCRYFALL_USER_AGENT = f"BoomTownVision/{VERSION} (https://github.com/ltpresto/Boom-Town-Vision)"
 IMPORT_BATCH_SIZE = 1000
 
 # Normalized (left, top, right, bottom) coordinates in the flattened card.

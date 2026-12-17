@@ -3,10 +3,12 @@
 import hashlib
 import io
 import json
+import os
 import re
 import sqlite3
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 from urllib.parse import urlparse
@@ -21,6 +23,23 @@ from PIL import Image, UnidentifiedImageError
 import config
 
 
+# Each Tesseract call is a separate process, so several images can be read at once.
+_ocr_pool = ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4),
+                               thread_name_prefix="ocr")
+
+
+def ocr_all(images, tesseract_config):
+    """Read every image with Tesseract in parallel; results keep the input order."""
+    images = list(images)
+    if len(images) < 2:
+        return [pytesseract.image_to_string(image, lang="eng", config=tesseract_config)
+                for image in images]
+    return list(_ocr_pool.map(
+        lambda image: pytesseract.image_to_string(image, lang="eng", config=tesseract_config),
+        images,
+    ))
+
+
 def read_collector_text(card_image):
     height, width = card_image.shape[:2]
     left, top, right, bottom = config.COLLECTOR_OCR_REGION
@@ -33,10 +52,7 @@ def read_collector_text(card_image):
                       fy=config.COLLECTOR_OCR_SCALE, interpolation=cv2.INTER_CUBIC)
     _, thresholded = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     try:
-        return [
-            pytesseract.image_to_string(image, lang="eng", config="--psm 6")
-            for image in (gray, thresholded)
-        ]
+        return ocr_all((gray, thresholded), "--psm 6")
     except (pytesseract.TesseractError, pytesseract.TesseractNotFoundError) as error:
         raise RuntimeError(f"Collector text OCR failed: {error}") from error
 

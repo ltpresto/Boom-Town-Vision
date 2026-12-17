@@ -15,6 +15,14 @@ from database import open_database
 from printing_identifier import reference_details_from_connection
 
 
+
+def setUpModule():
+    # Keep the scan beeps out of test runs.
+    silence = patch.object(main.sounds, "play")
+    silence.start()
+    unittest.addModuleCleanup(silence.stop)
+
+
 class CameraWorkflowTests(unittest.TestCase):
     def test_scanner_cycles_and_remembers_binder_modes(self):
         with tempfile.TemporaryDirectory() as directory:

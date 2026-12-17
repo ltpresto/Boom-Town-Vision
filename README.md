@@ -126,6 +126,9 @@ logs scans to a local collection after an automatic or manual match.
   shows the active type. The first launch after updating re-imports the card
   database once to load each printing's special foils.
 - **U**: undo the last scan in this scanner session.
+- **V**: mute or unmute the scan beeps: one high beep when a card is added, two
+  rising beeps when you need to choose, and a low beep when nothing matched, so a
+  stack can be scanned without watching the screen. The choice is remembered.
 - **M**: open the collection menu.
 - **I**: open inventory settings: connect to Card Inventory and turn
   automatic adding of scanned cards on or off. Scanning pauses while it is open.
@@ -151,8 +154,9 @@ logs scans to a local collection after an automatic or manual match.
   confirmation.
 - **Q** or **Esc**: quit.
 
-The window displays the detection status; the terminal prints each saved file's
-path. Captures are ignored by Git because they may be numerous or personal.
+The window displays the detection status and, on its own line, the finish the
+next scan will be recorded as (gold for any foil). The bottom corner counts the
+cards added this session. The terminal prints each saved file's path. Captures are ignored by Git because they may be numerous or personal.
 The requested camera resolution is a preference; the webcam may use a
 different resolution.
 
@@ -277,7 +281,7 @@ restart. Scanning the same printing and finish again increases its quantity.
 Undo only covers scans made during the current run.
 
 Press **M** in the scanner to open its menu. Press **C** for the collection,
-grouped by printing and finish with quantities, or **H** for individual scans,
+grouped by printing and finish with quantities and a total card count, or **H** for individual scans,
 newest first. Use **P** and **N** to move between pages, then **M** or **Esc**
 to return to the camera. Scanning is paused while the menu is open.
 

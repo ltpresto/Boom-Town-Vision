@@ -16,6 +16,13 @@ class SteadyTracker:
         self.captured = False
         self.missing_since = None
 
+    def reset_steady(self):
+        """Restart the steady-hold timer, e.g. after a menu paused the camera."""
+        if not self.captured:
+            self.anchor = None
+            self.steady_since = None
+            self.missing_since = None
+
     def update(self, corners, frame_shape, now):
         """Return True once per steady hold, until the card leaves."""
         if corners is None:
@@ -164,6 +171,13 @@ class BinderTracker:
         self.last_hash = None
         self.candidate_hash = None
         self.page_motion = None
+
+    def reset_steady(self):
+        """Restart the steady-hold timer, e.g. after a menu paused the camera."""
+        if not self.captured:
+            self.anchor = None
+            self.steady_since = None
+            self.missing_since = None
 
     def update(self, corners, frame_shape, now, frame, allow_capture=True):
         if self.page_motion is not None:

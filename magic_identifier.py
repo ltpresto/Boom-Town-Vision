@@ -13,7 +13,7 @@ import pytesseract
 from rapidfuzz import fuzz, process
 
 import config
-from printing_identifier import rank_printings
+from printing_identifier import ocr_all, rank_printings
 
 
 def normalize_name(name):
@@ -70,10 +70,7 @@ def read_titles(card_image, region_coordinates=None, contrast_only=False, scale=
         images = (scaled, sharpened, thresholded, contrast)
     pytesseract.pytesseract.tesseract_cmd = tesseract_path()
     try:
-        return [
-            pytesseract.image_to_string(image, lang="eng", config="--psm 7").strip()
-            for image in images
-        ]
+        return [text.strip() for text in ocr_all(images, "--psm 7")]
     except pytesseract.TesseractError as error:
         raise RuntimeError(f"Tesseract OCR failed: {error}") from error
     except pytesseract.TesseractNotFoundError as error:
@@ -92,10 +89,7 @@ def read_rules(card_image):
     contrast = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8)).apply(gray)
     pytesseract.pytesseract.tesseract_cmd = tesseract_path()
     try:
-        return [
-            pytesseract.image_to_string(image, lang="eng", config="--psm 6").strip()
-            for image in (sharpened, contrast)
-        ]
+        return [text.strip() for text in ocr_all((sharpened, contrast), "--psm 6")]
     except (pytesseract.TesseractError, pytesseract.TesseractNotFoundError) as error:
         raise RuntimeError(f"Rules text OCR failed: {error}") from error
 
