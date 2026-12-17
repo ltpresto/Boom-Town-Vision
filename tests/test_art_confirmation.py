@@ -14,10 +14,15 @@ def card(layout="normal", promo=False):
 
 class ArtConfirmationTests(unittest.TestCase):
     def run_confirm(self, distances, details=None):
+        """distances: card_id -> hash distance, or (distance, colour agreement).
+        A bare distance gets the colour of matching art if close, else unrelated art."""
         details = details or {card_id: card() for card_id in distances}
+        evidence = {card_id: value if isinstance(value, tuple)
+                    else (value, 0.95 if value <= 12 else 0.1)
+                    for card_id, value in distances.items()}
         matches = [(card_id, 0.9) for card_id in details]
         scores = {card_id: 0.6 for card_id in details}
-        chosen = confirm_by_artwork(matches, details, distances, scores)
+        chosen = confirm_by_artwork(matches, details, evidence, scores)
         return chosen, scores
 
     def test_close_unique_art_is_confirmed_above_the_auto_log_threshold(self):
@@ -58,8 +63,35 @@ class ArtConfirmationTests(unittest.TestCase):
     def test_close_split_card_blocks_confirmation(self):
         details = {"a": card(), "room": card(layout="split")}
         self.assertIsNone(self.run_confirm({"a": 4, "room": 8}, details)[0])
-        self.assertIsNone(self.run_confirm({"room": 4}, {"room": card(layout="split")})[0])
         self.assertEqual(self.run_confirm({"a": 4, "room": 30}, details)[0], "a")
+
+    def test_matching_shape_with_wrong_colours_is_not_confirmed(self):
+        self.assertIsNone(self.run_confirm({"only": (4, 0.3)})[0])
+
+    def test_other_art_with_similar_colours_blocks_confirmation(self):
+        self.assertIsNone(self.run_confirm({"a": (4, 0.95), "b": (30, 0.85)})[0])
+
+    def test_room_is_confirmed_by_colour_when_shape_cannot_tell(self):
+        rooms = {name: card(layout="split") for name in ("right", "look_alike", "other")}
+        chosen, scores = self.run_confirm(
+            {"right": (18, 0.88), "look_alike": (18, 0.33), "other": (26, 0.49)}, rooms)
+        self.assertEqual(chosen, "right")
+        self.assertGreater(scores["right"], config.AUTO_LOG_CONFIDENCE)
+
+    def test_room_with_a_rival_in_colour_or_weak_colour_is_not_confirmed(self):
+        rooms = {name: card(layout="split") for name in ("right", "rival")}
+        self.assertIsNone(self.run_confirm({"right": (18, 0.75), "rival": (26, 0.65)}, rooms)[0])
+        self.assertIsNone(self.run_confirm({"right": (16, 0.55)}, {"right": card(layout="split")})[0])
+        with patch.object(config, "ART_CONFIRM_ROOMS", False):
+            self.assertIsNone(self.run_confirm({"right": (16, 0.9)}, {"right": card(layout="split")})[0])
+
+    def test_room_promo_copies_prefer_the_regular_printing(self):
+        rooms = {"set": card(layout="split"), "stamped": card(layout="split", promo=True),
+                 "showcase": card(layout="split")}
+        chosen, scores = self.run_confirm(
+            {"stamped": (16, 0.71), "set": (18, 0.70), "showcase": (26, 0.40)}, rooms)
+        self.assertEqual(chosen, "set")
+        self.assertGreater(scores["set"], config.AUTO_LOG_CONFIDENCE)
 
 
 class ConfirmationOnlyForReadTitlesTests(unittest.TestCase):

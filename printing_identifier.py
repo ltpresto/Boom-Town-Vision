@@ -128,17 +128,25 @@ def reference_details_from_connection(connection, ids):
     return details
 
 
-def rgb_signature(image):
-    """Compare spatial RGB colors after compensating for overall brightness."""
-    pixels = np.asarray(image.convert("RGB").resize((4, 4), Image.Resampling.BOX), dtype=np.float32) / 255
-    brightness = float(pixels.mean())
-    if brightness > 0.05:
-        pixels = np.clip(pixels * (0.5 / brightness), 0, 1)
-    return pixels
+def rgb_signature(image, size=8):
+    """The colour layout with the camera's brightness, contrast and colour cast removed.
+
+    Each channel is centred and scaled on its own (a grey-world white balance), so
+    a dim, washed-out or tinted webcam image still lines up with Scryfall's scan.
+    """
+    pixels = np.asarray(image.convert("RGB").resize((size, size), Image.Resampling.BOX),
+                        dtype=np.float32).reshape(-1, 3)
+    pixels = pixels - pixels.mean(axis=0)
+    return pixels / np.maximum(pixels.std(axis=0), 1.0)
 
 
 def rgb_similarity(first, second):
-    return float(np.clip(1 - np.abs(first - second).mean(), 0, 1))
+    """How well two colour layouts agree: 1 for the same, 0 for unrelated or opposite."""
+    first, second = np.ravel(first), np.ravel(second)
+    norm = float(np.linalg.norm(first) * np.linalg.norm(second))
+    if norm == 0:
+        return 0.0
+    return float(np.clip(np.dot(first, second) / norm, 0, 1))
 
 
 def card_art_features(card_image, layout):
@@ -236,9 +244,9 @@ def rank_printings(card_image, name_matches, database_path, art_confirmation=Fal
             if card_id in exact_ids:
                 scores[card_id] = score * (0.93 if len(exact_ids) == 1 else 0.75)
     else:
-        distances = compare_artwork(card_image, name_matches, details, scores)
+        evidence = compare_artwork(card_image, name_matches, details, scores)
         if art_confirmation:
-            confirm_by_artwork(name_matches, details, distances, scores)
+            confirm_by_artwork(name_matches, details, evidence, scores)
     return sorted(scores.items(), key=lambda item: (-item[1], item[0]))
 
 
@@ -252,7 +260,7 @@ def compare_artwork(card_image, name_matches, details, scores):
     color_incomplete = False
     primary_matched = False
     sleeve_scores = {}
-    distances = {}  # card_id -> closest primary artwork distance over every compared image
+    evidence = {}  # card_id -> (closest artwork distance, -its colour agreement)
     try:
         for card_id, name_score in name_matches:
             card = details[card_id]
@@ -277,9 +285,11 @@ def compare_artwork(card_image, name_matches, details, scores):
                         similarity += config.ART_RGB_WEIGHT * rgb_similarity(art_color, reference_color)
                         score = name_score * (0.5 + 0.2 * similarity)
                         sleeve_scores[card_id] = max(sleeve_scores.get(card_id, 0), score)
-                for local_hash, _, _ in features[layout][:primary_count]:
-                    distance = int(local_hash - reference_hash)
-                    distances[card_id] = min(distances.get(card_id, 64), distance)
+                for local_hash, art_color, _ in features[layout][:primary_count]:
+                    found = (int(local_hash - reference_hash),
+                             -rgb_similarity(art_color, reference_color))
+                    if card_id not in evidence or found < evidence[card_id]:
+                        evidence[card_id] = found
                 eligible = [
                     (local_hash - reference_hash, art_color, full_color)
                     for local_hash, art_color, full_color in features[layout][:primary_count]
@@ -335,53 +345,71 @@ def compare_artwork(card_image, name_matches, details, scores):
             "Warning: some full-card images were unavailable; compared artwork colors only.",
             file=sys.stderr, flush=True,
         )
-    return distances
+    return {card_id: (distance, -color) for card_id, (distance, color) in evidence.items()}
 
 
 # Layouts whose artwork position is reliable enough to confirm a card.
 CONFIRMABLE_LAYOUTS = ("normal", "transform", "modal_dfc", "reversible_card")
 
 
-def confirm_by_artwork(name_matches, details, distances, scores):
+def _confirm_limits(layout):
+    """(max distance, min colour, hash gap, colour gap) for confirming this layout."""
+    if layout in CONFIRMABLE_LAYOUTS:
+        return (config.ART_CONFIRM_MAX_DISTANCE, config.ART_CONFIRM_MIN_COLOR,
+                config.ART_CONFIRM_MIN_GAP, config.ART_CONFIRM_COLOR_GAP)
+    if layout == "split" and config.ART_CONFIRM_ROOMS:
+        # The sideways art crop is loose, so shape can't separate Rooms; colour must.
+        return (config.ROOM_CONFIRM_MAX_DISTANCE, config.ROOM_CONFIRM_MIN_COLOR,
+                None, config.ROOM_CONFIRM_COLOR_GAP)
+    return None
+
+
+def confirm_by_artwork(name_matches, details, evidence, scores):
     """Raise one printing to a confident score when its artwork clearly matches.
 
-    Unrelated artwork is 20+ bits apart (of 64), so a close match confirms the
-    name independently of OCR. Every comparable candidate must have been
-    compared, and no printing with different art may come near. Printings that
+    evidence: card_id -> (artwork hash distance of 64, colour agreement 0-1).
+    The artwork's shape and its colours must both match, which unrelated art
+    doesn't (20+ bits apart; colour about 0). Every comparable candidate must
+    have been compared, and none with other art may come close. Printings that
     share the art (reprints, promo copies) tie; if exactly one of them is a
     regular set printing it is chosen, otherwise the choice stays with the user.
     """
-    # Split cards are compared too (sideways), so a close one blocks confirmation,
-    # but their art position is too uncertain for them to be confirmed themselves.
     comparable = [card_id for card_id, _ in name_matches
                   if details[card_id]["layout"] in (*CONFIRMABLE_LAYOUTS, "split")
                   and details[card_id]["image_pairs"]]
-    if not comparable or any(card_id not in distances for card_id in comparable):
+    if not comparable or any(card_id not in evidence for card_id in comparable):
         return None
-    measured = sorted((distances[card_id], card_id) for card_id in comparable)
-    best_distance = measured[0][0]
-    if best_distance > config.ART_CONFIRM_MAX_DISTANCE:
+    best = min(comparable, key=lambda card_id: (evidence[card_id][0], -evidence[card_id][1]))
+    best_distance, best_color = evidence[best]
+    limits = _confirm_limits(details[best]["layout"])
+    if limits is None:
         return None
-    if any(details[card_id]["layout"] not in CONFIRMABLE_LAYOUTS
-           for distance, card_id in measured
-           if distance - best_distance < config.ART_CONFIRM_MIN_GAP):
+    max_distance, min_color, hash_gap, color_gap = limits
+    if best_distance > max_distance or best_color < min_color:
         return None
-    same_art = [card_id for distance, card_id in measured
-                if distance - best_distance <= config.ART_SAME_ART_TOLERANCE]
-    other = [distance for distance, _ in measured
-             if distance - best_distance > config.ART_SAME_ART_TOLERANCE]
-    if other and other[0] - best_distance < config.ART_CONFIRM_MIN_GAP:
+    same_art, rivals = [], []
+    for card_id in comparable:
+        distance, color = evidence[card_id]
+        if (distance - best_distance <= config.ART_SAME_ART_TOLERANCE
+                and abs(color - best_color) <= config.ART_SAME_COLOR_TOLERANCE):
+            same_art.append(card_id)
+        elif ((hash_gap is not None and distance - best_distance < hash_gap)
+              or color > best_color - color_gap):
+            rivals.append(card_id)
+    if rivals:
         return None
+    if any(_confirm_limits(details[card_id]["layout"]) is None for card_id in same_art):
+        return None
+    score = config.ART_CONFIRMED_SCORE - 0.002 * best_distance
+    if details[best]["layout"] == "split":
+        score -= 0.015
     if len(same_art) > 1:
         regular = [card_id for card_id in same_art if not details[card_id].get("promo")]
         if len(regular) != 1:
             return None
         chosen = regular[0]
-        # Promo copies with the same art stay possible, but below the margin.
-        score = config.ART_CONFIRMED_SCORE - 0.03
+        score -= 0.01  # promo copies with the same art stay possible, below the margin
     else:
-        chosen = same_art[0]
-        score = config.ART_CONFIRMED_SCORE
-    score -= 0.003 * best_distance
+        chosen = best
     scores[chosen] = max(scores[chosen], score)
     return chosen

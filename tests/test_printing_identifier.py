@@ -215,15 +215,20 @@ class PrintingIdentifierTests(unittest.TestCase):
         self.assertLess(matches[0][1], 0.75)
         request.assert_not_called()
 
-    def test_rgb_comparison_handles_brightness_changes(self):
-        bright = Image.new("RGB", (20, 20), (120, 80, 40))
-        dim = Image.new("RGB", (20, 20), (60, 40, 20))
-        different = Image.new("RGB", (20, 20), (40, 80, 120))
-        self.assertGreater(rgb_similarity(rgb_signature(bright), rgb_signature(dim)), 0.99)
-        self.assertGreater(
-            rgb_similarity(rgb_signature(bright), rgb_signature(dim)),
-            rgb_similarity(rgb_signature(bright), rgb_signature(different)),
-        )
+    def test_rgb_comparison_ignores_brightness_contrast_and_colour_cast(self):
+        rng = np.random.default_rng(7)
+        art = rng.integers(40, 220, (60, 80, 3)).astype(np.float32)
+        webcam = np.clip(art * [0.55, 0.6, 0.8] + [60, 60, 90], 0, 255)  # dim, washed out, blue
+        other = rng.integers(40, 220, (60, 80, 3)).astype(np.float32)
+        image = lambda pixels: Image.fromarray(pixels.astype(np.uint8))
+        same = rgb_similarity(rgb_signature(image(art)), rgb_signature(image(webcam)))
+        different = rgb_similarity(rgb_signature(image(art)), rgb_signature(image(other)))
+        self.assertGreater(same, 0.99)
+        self.assertLess(different, 0.3)
+
+    def test_rgb_comparison_of_a_flat_image_is_neutral(self):
+        flat = Image.new("RGB", (20, 20), (120, 80, 40))
+        self.assertEqual(rgb_similarity(rgb_signature(flat), rgb_signature(flat)), 0.0)
 
     def test_unsupported_layout_does_not_use_standard_art_crop(self):
         self.assertEqual(card_art_features(self.image, "adventure"), [])

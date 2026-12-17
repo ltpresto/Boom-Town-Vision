@@ -74,13 +74,26 @@ ART_HASH_MAX_DISTANCE = 16
 ART_RGB_WEIGHT = 0.25
 ART_MAX_DOWNLOADS_PER_SCAN = 24
 ART_CACHE_DIR = DATA_DIR / "art_cache"
-# Artwork confirmation (only when the title was read): the closest printing's art
-# must be within ART_CONFIRM_MAX_DISTANCE bits of 64, every printing with other art
-# at least ART_CONFIRM_MIN_GAP further away. Measured on webcam captures: right art
-# 2-12, wrong art 20+. Printings within ART_SAME_ART_TOLERANCE share the art.
+# Artwork confirmation (only when the title was read). The closest printing's art
+# must match in shape (hash distance, bits of 64) and in colour (agreement 0-1,
+# after removing the camera's colour cast), and no printing with other art may come
+# within the gaps on either. Measured on webcam captures: right art 2-12 bits and
+# colour 0.90+, wrong art 20+ bits and colour 0.66 or less.
 ART_CONFIRM_MAX_DISTANCE = 12
+ART_CONFIRM_MIN_COLOR = 0.75
 ART_CONFIRM_MIN_GAP = 10
+ART_CONFIRM_COLOR_GAP = 0.15
+# Rooms and other split cards: shape doesn't separate them (right 14-18 bits, wrong
+# from 18; a misread normal card can look like a Room at 20), colour does (right
+# 0.70+, wrong 0.51 or less; 0.74 only at 20 bits), measured on 7 captures of
+# 3 Rooms. Set ART_CONFIRM_ROOMS = False to always confirm them by hand.
+ART_CONFIRM_ROOMS = True
+ROOM_CONFIRM_MAX_DISTANCE = 18
+ROOM_CONFIRM_MIN_COLOR = 0.65
+ROOM_CONFIRM_COLOR_GAP = 0.15
+# Printings this close in both shape and colour share the artwork.
 ART_SAME_ART_TOLERANCE = 4
+ART_SAME_COLOR_TOLERANCE = 0.15
 ART_CONFIRMED_SCORE = 0.97
 
 AUTO_LOG_CONFIDENCE = 0.90

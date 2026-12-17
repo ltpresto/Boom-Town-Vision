@@ -249,26 +249,34 @@ prevent recognition.
 The scanner tries to read the set code and collector number at the bottom of
 the card. When both match a candidate, it ranks that printing higher. If they
 cannot be read, it compares the artwork with candidate Scryfall art crops.
-For close artwork matches, it also compares RGB colors in the art and, when
-available, the whole card against Scryfall's normal image. Color is a supporting
-signal only; lighting, glare, foil and camera settings can change it.
+For close artwork matches, it also compares the colour layout of the art and,
+when available, the whole card against Scryfall's normal image, after removing
+the camera's overall brightness, contrast and colour cast. Glare and foil can
+still change colours.
 If the standard artwork crop produces no close match, an alternate crop can
 help when a sleeve changes the card's position within the outline.
 Images are downloaded on demand and cached in the Git-ignored `data\art_cache`
 folder; the webcam image is not uploaded. The first comparison may take time.
 
-When the title was read, the artwork can also confirm the card on its own:
-unrelated artwork is far from the scan (20+ of 64 hash bits on webcam captures),
-the right artwork is close (2-12). If one printing's artwork is that close and
-every printing with different artwork is clearly further away, it is scored
-about 92-96% and is added automatically. Printings that share the artwork
-(reprints and promo copies) can't be told apart this way: if exactly one of them
-is a regular set printing, it is chosen and the promo copies stay below it;
-otherwise you choose. Rooms and other split cards, and names guessed from the
-rules text, the land type line, or a binder fallback, are never confirmed this
-way. Every candidate must have been compared, so a card with many printings may
-need confirmation until their images are cached. The limits are
-`ART_CONFIRM_*` in `config.py`.
+When the title was read, the artwork can also confirm the card on its own. Two
+independent checks must agree: the artwork's shape (a perceptual hash) and its
+colours, compared after removing the webcam's brightness, contrast and colour
+cast. On webcam captures the right artwork is 2-12 of 64 hash bits away with
+colour agreement 0.90+; wrong artwork is 18+ bits away and at most 0.66. If one
+printing passes both and no printing with other artwork comes close on either,
+it is scored about 92-96% and added automatically. Printings that share the
+artwork (reprints and promo copies) can't be told apart this way: if exactly one
+of them is a regular set printing it is chosen and the promo copies stay below
+it; otherwise you choose. A prerelease-stamped promo is recorded as the regular
+printing, so check those and press **U** if needed.
+
+Rooms and other split cards are matched mostly by colour (their art crop is
+looser) with stricter limits; this was measured on only a few Rooms, so set
+`ART_CONFIRM_ROOMS = False` in `config.py` to always confirm them by hand. Names
+guessed from the rules text, the land type line, or a binder fallback are never
+confirmed this way. Every candidate must have been compared, so a card with many
+printings may need confirmation until their images are cached. The limits are
+`ART_CONFIRM_*` and `ROOM_CONFIRM_*` in `config.py`.
 
 Scores are heuristic ranking signals, **not calibrated probabilities**. Artwork
 is not unique to a printing, and foil, alternate frames, older frames, blurry
