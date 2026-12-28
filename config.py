@@ -9,7 +9,7 @@ from app_version import VERSION
 CAMERA_INDEX = 0
 CAMERA_WIDTH = 1920
 CAMERA_HEIGHT = 1080
-PROCESS_FPS = 5.0
+PROCESS_FPS = 12.0
 if getattr(sys, "frozen", False):
     APP_DATA_DIR = Path(os.environ["LOCALAPPDATA"]) / "BOOM TOWN CARDS"
 else:
@@ -27,8 +27,18 @@ CANNY_HIGH = 150
 DETECTION_FALLBACK_WIDTH = 800
 BINDER_CANNY_LOW = 30
 BINDER_CANNY_HIGH = 90
+# The outline networks (outline.py): how sure they must be that there is a card at all, and how many
+# times the corners are placed again from up close. Below OUTLINE_MIN_RIGHT the older edge search is
+# asked as well.
+MODEL_DIR = Path(__file__).resolve().parent / "models"
+OUTLINE_MIN_PRESENT = 0.5
+OUTLINE_MIN_CARD = 0.6
+OUTLINE_LOOKS = 2
+OUTLINE_MIN_RIGHT = 0.3
 
-STEADY_SECONDS = 1.0
+STEADY_SECONDS = 0.7
+# The outline may drop out this long (a glint, a finger) without the hold starting over.
+MISSING_GRACE_SECONDS = 0.3
 MAX_MOVEMENT_FRACTION = 0.025
 REMOVAL_SECONDS = 0.6
 BINDER_CHANGE_HASH_DISTANCE = 22
@@ -57,6 +67,11 @@ NAME_OCR_REGION = (0.06, 0.035, 0.78, 0.105)
 SLEEVE_NAME_OCR_REGION = (0.025, 0.055, 0.70, 0.14)
 SPLIT_NAME_OCR_REGIONS = ((0.04, 0.02, 0.44, 0.14), (0.52, 0.02, 0.92, 0.14))
 NAME_OCR_SCALE = 2
+# Cards are read from a picture this wide, so small print keeps every pixel the camera saw.
+READING_WIDTH = 1008
+# An upside-down card: its title is tried from the other end when the first try reads little.
+UPSIDE_DOWN_RETRY_THRESHOLD = 0.75
+UPSIDE_DOWN_MIN_SCORE = 0.80
 NAME_MATCH_MIN_LENGTH = 3
 NAME_MATCH_SCORE_CUTOFF = 65
 NAME_MATCH_MAX_NAMES = 5
@@ -98,8 +113,16 @@ ART_SAME_ART_TOLERANCE = 4
 ART_SAME_COLOR_TOLERANCE = 0.15
 ART_CONFIRMED_SCORE = 0.97
 
+# A card that can't be read is looked at again by itself, this often and this far apart.
+MAX_LOOKS = 6
+LOOKS_BEFORE_NO_MATCH = 2
+LOOK_AGAIN_SECONDS = 1.5
 AUTO_LOG_CONFIDENCE = 0.90
 AUTO_LOG_MIN_MARGIN = 0.10
+# The title, the set code and the collector number all read, and only one printing has them: three
+# separate prints agree, so a title with a letter or two wrong no longer needs confirming.
+PRINT_CONFIRM_MIN_NAME = 0.85
+PRINT_CONFIRMED_SCORE = 0.95
 CONFIRMATION_FLASH_SECONDS = 2.0
 # Card Inventory sync (only when connected): wait this long after a scan, or after
 # its foil toggle, before sending it, so F and U still apply locally first.

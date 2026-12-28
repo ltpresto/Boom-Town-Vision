@@ -1,9 +1,14 @@
-"""Find a card-shaped outline and flatten it into a portrait image."""
+"""Find a card-shaped outline and flatten it into a portrait image.
+
+detect_card asks the outline networks (outline.py) first and the older search for closed edges only when they
+are unsure.
+"""
 
 import cv2
 import numpy as np
 
 import config
+import outline
 
 
 def order_corners(points):
@@ -49,7 +54,29 @@ def _find_card_corners(edges, minimum_area, enclosed_corners=None, target=None,
 
 
 def detect_card(frame, centered=False):
-    """Return a plausible card quadrilateral, optionally requiring the frame center."""
+    """The corners of the card in the frame, or None. centered: only a card under the frame's center."""
+    found = outline.find_outline(frame)
+    if found is not None:
+        corners, right = found
+        middle = (frame.shape[1] / 2, frame.shape[0] / 2)
+        if centered and cv2.pointPolygonTest(corners, middle, False) < 0:
+            found = None
+        elif right >= config.OUTLINE_MIN_RIGHT:
+            return corners
+    edges = detect_edges(frame, centered)
+    if found is None:
+        # A box, a phone or a book has closed edges too: what is inside must look like a card.
+        return edges if edges is not None and outline.looks_like_card(frame, edges) else None
+    # Unsure: a closed edge that nearly agrees is more exact, anything else isn't trusted.
+    if edges is not None:
+        size = np.linalg.norm(corners[1] - corners[0])
+        if np.linalg.norm(order_corners(edges) - order_corners(corners), axis=1).max() < 0.08 * size:
+            return edges
+    return corners
+
+
+def detect_edges(frame, centered=False):
+    """The older search: a closed edge in the shape of a card, optionally around the frame center."""
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
     blurred = cv2.GaussianBlur(gray, (5, 5), 0)
     edges = cv2.Canny(blurred, config.CANNY_LOW, config.CANNY_HIGH)
@@ -110,7 +137,7 @@ def flatten_card(frame, corners, scale=1):
     sides = np.linalg.norm(np.roll(corners, -1, axis=0) - corners, axis=1)
     if sides[0] + sides[2] > sides[1] + sides[3]:
         corners = np.roll(corners, -1, axis=0)
-    width, height = config.CARD_WIDTH * scale, config.CARD_HEIGHT * scale
+    width, height = round(config.CARD_WIDTH * scale), round(config.CARD_HEIGHT * scale)
     destination = np.array(
         [
             [0, 0],

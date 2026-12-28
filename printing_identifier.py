@@ -24,6 +24,8 @@ import config
 
 
 # Each Tesseract call is a separate process, so several images can be read at once.
+# One thread each: by itself every call starts four, and they then wait for each other.
+os.environ.setdefault("OMP_THREAD_LIMIT", "1")
 _ocr_pool = ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4),
                                thread_name_prefix="ocr")
 
@@ -48,8 +50,8 @@ def read_collector_text(card_image):
     if crop.size == 0:
         raise ValueError("The configured collector text region is empty.")
     gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
-    gray = cv2.resize(gray, None, fx=config.COLLECTOR_OCR_SCALE,
-                      fy=config.COLLECTOR_OCR_SCALE, interpolation=cv2.INTER_CUBIC)
+    scale = config.COLLECTOR_OCR_SCALE * config.CARD_WIDTH / width
+    gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
     _, thresholded = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     try:
         return ocr_all((gray, thresholded), "--psm 6")
@@ -76,6 +78,12 @@ def matches_collector_text(readings, set_code, collector_number):
         ):
             return True
     return False
+
+
+def reads_set_code(readings, set_code):
+    """The set code before the language, as printed on newer cards: FDN . EN."""
+    pattern = rf"\b{re.escape(set_code.upper())}\W{{1,4}}EN\b"
+    return any(re.search(pattern, reading.upper()) for reading in readings)
 
 
 def reference_details(database_path, ids):
@@ -240,14 +248,24 @@ def rank_printings(card_image, name_matches, database_path, art_confirmation=Fal
             readings, details[card_id]["set_code"], details[card_id]["collector_number"]
         )
     }
+    if len(exact_ids) == 1:
+        # 97 and 97★ are different foils of one card, and the star is too small to be read: ask.
+        read = details[next(iter(exact_ids))]
+        exact_ids |= {card_id for card_id, _ in name_matches
+                      if details[card_id]["set_code"] == read["set_code"]
+                      and re.sub(r"\W", "", details[card_id]["collector_number"]) == read["collector_number"]}
     scores = {card_id: score * 0.45 for card_id, score in name_matches}
     if exact_ids:
         for card_id, score in name_matches:
             if card_id in exact_ids:
                 scores[card_id] = score * (0.93 if len(exact_ids) == 1 else 0.75)
+                if art_confirmation and len(exact_ids) == 1 and score >= config.PRINT_CONFIRM_MIN_NAME:
+                    scores[card_id] = max(scores[card_id], config.PRINT_CONFIRMED_SCORE)
     else:
         evidence = compare_artwork(card_image, name_matches, details, scores)
-        chosen = (confirm_by_artwork(name_matches, details, evidence, scores)
+        sets_read = {details[card_id]["set_code"] for card_id, _ in name_matches
+                     if reads_set_code(readings, details[card_id]["set_code"])}
+        chosen = (confirm_by_artwork(name_matches, details, evidence, scores, sets_read)
                   if art_confirmation else None)
         if trace is not None:
             trace["evidence"] = evidence
@@ -371,7 +389,7 @@ def _confirm_limits(layout):
     return None
 
 
-def confirm_by_artwork(name_matches, details, evidence, scores):
+def confirm_by_artwork(name_matches, details, evidence, scores, sets_read=()):
     """Raise one printing to a confident score when its artwork clearly matches.
 
     evidence: card_id -> (artwork hash distance of 64, colour agreement 0-1).
@@ -379,7 +397,8 @@ def confirm_by_artwork(name_matches, details, evidence, scores):
     doesn't (20+ bits apart; colour about 0). Every comparable candidate must
     have been compared, and none with other art may come close. Printings that
     share the art (reprints, promo copies) tie; if exactly one of them is a
-    regular set printing it is chosen, otherwise the choice stays with the user.
+    regular set printing, or the only one from the set whose code was read
+    (sets_read), it is chosen, otherwise the choice stays with the user.
     """
     comparable = [card_id for card_id, _ in name_matches
                   if details[card_id]["layout"] in (*CONFIRMABLE_LAYOUTS, "split")
@@ -412,6 +431,8 @@ def confirm_by_artwork(name_matches, details, evidence, scores):
         score -= 0.015
     if len(same_art) > 1:
         regular = [card_id for card_id in same_art if not details[card_id].get("promo")]
+        if len(regular) != 1 and len(sets_read) == 1:
+            regular = [card_id for card_id in regular if details[card_id]["set_code"] in sets_read]
         if len(regular) != 1:
             return None
         chosen = regular[0]

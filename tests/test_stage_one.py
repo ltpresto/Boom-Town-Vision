@@ -7,7 +7,7 @@ import numpy as np
 
 import config
 import detection
-from detection import detect_card, expanded_card_corners, flatten_card
+from detection import detect_edges as detect_card, expanded_card_corners, flatten_card
 from tracker import BinderTracker, SteadyTracker
 
 

@@ -228,6 +228,30 @@ class ScanWorkflow:
         options = list(dict.fromkeys([self.foil_mode, "nonfoil", "foil"]))
         self.finish = next_finish(options, self.finish)
 
+    def add_copy(self):
+        """A: the same card once more, for a playset, with the finish of the last scan. Undo takes it back."""
+        if self.pending:
+            self.status = "Choose or skip the current match first"
+            return False
+        if not self.history:
+            self.status = "Scan a card first, then A adds one more copy of it"
+            return False
+        last, card = self.history[-1]
+        if last.game != self.game:
+            self.status = "The last scan was from the other game"
+            return False
+        waiting, self.finish = self.finish, last.finish
+        self.details[last.scryfall_id] = card
+        self._log(last.scryfall_id, hold_present=True)
+        copies = 0
+        for scan, _ in reversed(self.history):
+            if (scan.scryfall_id, scan.finish) != (last.scryfall_id, last.finish):
+                break
+            copies += 1
+        self.status += f" - {copies} in a row"
+        self.finish = waiting
+        return True
+
     def undo(self):
         if not self.history:
             self.status = "Nothing to undo"

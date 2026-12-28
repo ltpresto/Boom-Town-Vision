@@ -91,11 +91,24 @@ def set_auto_add(connection, enabled):
         _set(connection, "inventory_auto_add", "1" if enabled else "0")
 
 
-def short_status(connection):
-    """One line for the scanner window, or None when not connected."""
+def short_status(connection, refused=False):
+    """One line for the scanner window, or None when not connected. refused: the token no longer works."""
     if settings(connection) is None:
         return None
-    return "Inventory: auto-add ON" if auto_add_enabled(connection) else "Inventory: auto-add OFF"
+    label = "Inventory: auto-add ON" if auto_add_enabled(connection) else "Inventory: auto-add OFF"
+    if refused:
+        return f"{label} - TOKEN REFUSED, nothing is sent: press I to reconnect"
+    ensure_schema(connection)
+    counts = dict(connection.execute(
+        "SELECT state, count(*) FROM inventory_outbox WHERE state<>'sent' GROUP BY state").fetchall())
+    waiting = counts.get("pending", 0) + counts.get("sending", 0)
+    trouble = connection.execute(
+        "SELECT 1 FROM inventory_outbox WHERE state='pending' AND attempts>0 LIMIT 1").fetchone()
+    if waiting:
+        label += f", {waiting} waiting" + (" - can't reach it, trying again" if trouble else "")
+    if counts.get("failed"):
+        label += f", {counts['failed']} NOT ACCEPTED"
+    return label
 
 
 def install_id(connection):
@@ -190,7 +203,8 @@ def post_scan(conf, key, candidates, finish, session=requests, game="magic"):
         return response.json()
     if response.status_code in (401, 403):
         raise AuthError(f"Inventory refused the scanner token (HTTP {response.status_code}).")
-    if 400 <= response.status_code < 500:
+    # Too early, too slow or too many at once: the scan itself is fine, so it waits and is sent again.
+    if 400 <= response.status_code < 500 and response.status_code not in (408, 425, 429):
         raise PermanentError(f"HTTP {response.status_code}: {response.text[:300]}")
     raise ConnectionError(f"HTTP {response.status_code}")
 
@@ -267,12 +281,14 @@ class Sender:
         self.log = log
         self.stop_event = threading.Event()
         self.thread = None
+        self.refused = False  # the inventory refused the token
 
     def start(self):
         """Start sending if connected. Safe to call again, e.g. after connecting in settings."""
         if self.thread is not None and self.thread.is_alive():
             return True
         self.stop_event.clear()
+        self.refused = False
         with closing(open_database(self.path)) as connection:
             if settings(connection) is None:
                 return False
@@ -298,6 +314,7 @@ class Sender:
                     try:
                         send_due(connection, conf, log=self.log)
                     except AuthError as error:
+                        self.refused = True
                         self.log(f"Inventory: {error} Sending paused; reconnect with --connect-inventory.",
                                  flush=True)
                         return

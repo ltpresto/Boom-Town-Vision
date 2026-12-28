@@ -28,11 +28,12 @@ import sounds
 from feedback import ask_consent
 from inventory_settings import open_settings
 from inventory_sync import Sender
-from detection import detect_card, expanded_card_corners, flatten_card
+from detection import detect_card, detect_edges, expanded_card_corners, flatten_card
 from magic_identifier import get_identifier, identify
 from printing_identifier import reference_details
+from reading import HoldFrames, OutlineView, better, sure_enough, while_running
 from scan_workflow import ScanWorkflow
-from tracker import BinderTracker, SteadyTracker
+from tracker import BinderTracker, SteadyTracker, art_hash
 from ui_text import draw_text, fit_text, load_font
 from updater import check_for_updates
 
@@ -100,7 +101,7 @@ def draw_frame(frame, corners, workflow, previews, scan_mode="normal", inventory
             controls = f"1-3/Enter: choose | S: skip | F: foil | G: foil type | U: undo | M: menu | Q: quit"
     else:
         sound = "V: mute" if sound_on else "V: unmute"
-        controls = f"T: mode | F: foil | G: foil type | U: undo | M: menu | I: settings | K: camera | {sound} | B: update | Q: quit"
+        controls = f"T: mode | F: foil | G: foil type | A: +1 copy | U: undo | M: menu | I: settings | K: camera | {sound} | B: update | Q: quit"
         if scan_mode != "normal":
             controls = f"Space: scan | {controls}"
     labels = [
@@ -110,8 +111,9 @@ def draw_frame(frame, corners, workflow, previews, scan_mode="normal", inventory
         *draw_game_switch(display, workflow.game),
     ]
     if inventory_label:
-        on = inventory_label.endswith("ON")
-        labels.append((inventory_label, (12, height - 26), 16, (0, 255, 0) if on else (180, 180, 180), 2))
+        trouble = any(word in inventory_label for word in ("REFUSED", "NOT ACCEPTED", "can't reach"))
+        color = (80, 160, 255) if trouble else (0, 255, 0) if "auto-add ON" in inventory_label else (180, 180, 180)
+        labels.append((fit_text(inventory_label, 16, width - 200), (12, height - 26), 16, color, 2))
     added = len(workflow.history)
     if added:
         session = f"This session: {added} card{'s' if added != 1 else ''}"
@@ -131,6 +133,45 @@ def load_candidate_previews(frame, corners, workflow, scan_mode="normal"):
     return load_previews(candidates, workflow.details)
 
 
+def read_frame(camera):
+    """One picture, or None. A webcam can miss a few after waking up or a loose plug."""
+    for attempt in range(20):
+        ok, frame = camera.read()
+        if ok and frame is not None:
+            return frame
+        time.sleep(0.05)
+    return None
+
+
+def same_picture(first, second):
+    """Whether two card pictures show the same artwork."""
+    return art_hash(first) - art_hash(second) < config.BINDER_CHANGE_HASH_DISTANCE
+
+
+def read_card(frame, corners, workflow, scan_mode):
+    """(matches, trace, card picture) from one camera picture."""
+    trace = {}
+    scale = config.READING_WIDTH / config.CARD_WIDTH
+    crop = flatten_card(frame, corners)
+    if workflow.game == "riftbound":
+        return riftbound_identifier.identify(frame, corners, trace), trace, crop
+    if scan_mode != "normal":
+        expanded = expanded_card_corners(frame, corners, config.BINDER_CROP_MARGIN)
+        alternate = flatten_card(frame, expanded, scale) if expanded is not None else None
+        return identify(flatten_card(frame, corners, scale), alternate_card_image=alternate, trace=trace), trace, crop
+    matches = identify(flatten_card(frame, corners, scale), trace=trace)
+    if not matches:
+        # The outline may be a little off: try the older search's, when it found another one.
+        other = detect_edges(frame)
+        if other is not None and np.max(np.linalg.norm(other - corners, axis=1)) > 0.01 * frame.shape[1]:
+            again = {}
+            second = flatten_card(frame, other)
+            found = identify(flatten_card(frame, other, scale), trace=again)
+            if found:
+                return found, again, second
+    return matches, trace, crop
+
+
 def run():
     print("Loading Magic reference names...", flush=True)
     get_identifier()
@@ -148,10 +189,54 @@ def run():
             workflow.status = "Center a card and press Space"
         corners = None
         previews = []
+        hold = HoldFrames()
+        view = OutlineView()
+        in_view = None  # the printing last read from the card that is still there
+        waiting_keys = []  # pressed while a card was being read
+        frame = shown = None
+        quit_asked = False
+        label_updated = float("-inf")
         last_processed = float("-inf")
         foil_counts = None
         sender = Sender(inventory_sync.database_file(connection))
         feedback_sender = feedback.Sender(inventory_sync.database_file(connection))
+
+        def look():
+            """The outline in the current picture."""
+            found = detect_card(frame) if scan_mode == "normal" else detect_card(frame, centered=True)
+            if found is None and workflow.game == "riftbound":
+                found = riftbound_identifier.find_card(frame, centered=scan_mode != "normal")
+            return found
+
+        def keep_alive():
+            """While a card is read, the picture and its outline keep moving and keys are remembered."""
+            nonlocal frame, corners, shown, last_processed
+            ok, latest = camera.read()
+            now = time.monotonic()
+            if ok and latest is not None:
+                frame = cv2.flip(latest, 1) if camera_mirrored else latest
+                if now - last_processed >= 1 / config.PROCESS_FPS:
+                    last_processed = now
+                    corners = look()
+                    if corners is not None:
+                        hold.add(frame, corners, now)
+                    shown = view.update(corners, frame.shape, now)
+                    tracker.update(corners, frame.shape, now, frame, allow_capture=False)
+            show_reading()
+
+        def show_reading():
+            nonlocal quit_asked
+            cv2.imshow(WINDOW, draw_frame(frame, shown, workflow, [], scan_mode, inventory_label, sound_on))
+            pressed = cv2.waitKey(1) & 0xFF
+            if pressed in (ord("q"), ord("Q"), 27) or cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
+                quit_asked = True
+            elif pressed in (ord("u"), ord("U")):  # these two mean the last card, not the one being read
+                workflow.undo()
+            elif pressed in (ord("a"), ord("A")):
+                workflow.add_copy()
+            elif pressed != 255 and chr(pressed) not in "0123456789\rsS":  # nothing to choose from yet
+                waiting_keys.append(pressed)
+
         try:
             if sender.start():
                 print("Inventory sync is on; logged scans are sent after "
@@ -170,20 +255,30 @@ def run():
                 return  # window closed while asking
             feedback_sender.start()
             while True:
-                ok, frame = camera.read()
-                if not ok or frame is None:
-                    raise RuntimeError("Could not read a frame from the camera.")
+                frame = read_frame(camera)
+                if frame is None:
+                    lost = f"Camera {camera_index} stopped sending pictures. Check its cable, then choose it again."
+                    print(lost, flush=True)
+                    camera, camera_index = choose_camera(connection, WINDOW, camera_index, camera, error=lost)
+                    if camera is None:
+                        break
+                    camera_mirrored = saved_camera_mirrored(connection)
+                    hold.clear()
+                    continue
                 if camera_mirrored:
                     frame = cv2.flip(frame, 1)
 
                 now = time.monotonic()
                 if now - last_processed >= 1 / config.PROCESS_FPS:
                     last_processed = now
-                    corners = (detect_card(frame) if scan_mode == "normal" else
-                               detect_card(frame, centered=True))
-                    if corners is None and workflow.game == "riftbound":
-                        corners = riftbound_identifier.find_card(frame, centered=scan_mode != "normal")
-                    was_captured = tracker.captured
+                    corners = look()
+                    if corners is not None:
+                        hold.add(frame, corners, now)
+                    shown = view.update(corners, frame.shape, now)
+                    if now - label_updated >= 2:
+                        label_updated = now
+                        inventory_label = inventory_sync.short_status(connection, sender.refused)
+                    was_holding = tracker.holding
                     if scan_mode != "normal":
                         triggered = tracker.update(
                             corners, frame.shape, now, frame, allow_capture=not workflow.pending
@@ -191,40 +286,69 @@ def run():
                     elif workflow.pending:
                         triggered = False
                         if corners is None or tracker.captured:
-                            tracker.update(corners, frame.shape, now)
+                            tracker.update(corners, frame.shape, now, frame, allow_capture=False)
                     else:
-                        triggered = tracker.update(corners, frame.shape, now)
-                    if was_captured and not tracker.captured:
+                        triggered = tracker.update(corners, frame.shape, now, frame)
+                    if was_holding and not tracker.holding:
                         workflow.release_hold()
+                        in_view = None
                         if not workflow.pending:
                             workflow.status = "Show a card to the camera"
                     if not workflow.pending:
                         if triggered:
+                            on_top = scan_mode == "normal" and tracker.on_top
+                            if on_top:
+                                workflow.release_hold()
                             workflow.start_hold()
-                            crop = flatten_card(frame, corners)
-                            path = save_capture(crop)
-                            print(f"Saved: {path}", flush=True)
-                            workflow.status = "Reading card... please wait"
-                            cv2.imshow(WINDOW, draw_frame(frame, corners, workflow, [], scan_mode,
-                                                          inventory_label, sound_on))
-                            if cv2.waitKey(1) & 0xFF in (ord("q"), ord("Q"), 27):
+                            workflow.status = "Reading card..."
+                            best = hold.sharpest(corners, now - config.STEADY_SECONDS) or (frame, corners)
+                            started = now
+                            show_reading()
+                            if quit_asked:
                                 break
-                            if workflow.game == "riftbound":
-                                trace = {}
-                                matches = riftbound_identifier.identify(frame, corners, trace)
-                            elif scan_mode == "normal":
-                                trace = {}
-                                matches = identify(crop, trace=trace)
-                            else:
-                                expanded = expanded_card_corners(
-                                    frame, corners, config.BINDER_CROP_MARGIN
-                                )
-                                alternate = flatten_card(frame, expanded) if expanded is not None else None
-                                trace = {}
-                                matches = identify(crop, alternate_card_image=alternate, trace=trace)
+                            try:
+                                matches, trace, crop = while_running(
+                                    lambda: read_card(*best, workflow, scan_mode), keep_alive)
+                            except (RuntimeError, ValueError, cv2.error) as error:
+                                # One card that goes wrong shouldn't close the scanner.
+                                print(f"Could not read the card: {error}", file=sys.stderr, flush=True)
+                                workflow.status = f"Could not read the card: {error}"
+                                continue
+                            if (scan_mode == "normal" and not sure_enough(matches) and not quit_asked
+                                    and tracker.captured and corners is not None):
+                                # Not certain: another picture may have less glare or blur. Same card only.
+                                second = hold.sharpest(corners, started + 0.01)
+                                if second is not None and same_picture(crop, flatten_card(*second)):
+                                    workflow.status = "Looking again..."
+                                    matches, trace, crop = better(
+                                        (matches, trace, crop),
+                                        while_running(lambda: read_card(*second, workflow, scan_mode), keep_alive))
+                            if quit_asked:
+                                break
                             details = reference_details(
                                 config.DATABASE_PATH, [card_id for card_id, _ in matches[:3]]
                             )
+                            looks = tracker.looks if scan_mode == "normal" else 0
+                            if not matches and looks:
+                                # Keep trying by itself while the card is there, instead of giving up.
+                                if tracker.captured and looks < config.MAX_LOOKS:
+                                    tracker.look_again(time.monotonic())
+                                if looks != config.LOOKS_BEFORE_NO_MATCH:
+                                    workflow.status = (
+                                        "Can't read it yet - looking again" if looks < config.LOOKS_BEFORE_NO_MATCH else
+                                        "Still trying - tilt it away from the light or move it closer"
+                                        if looks < config.MAX_LOOKS else
+                                        "Can't read this card - take it away and show it again")
+                                    continue
+                            if (on_top and in_view and matches
+                                    and (matches[0][0] == in_view or not sure_enough(matches)
+                                         and in_view in [card_id for card_id, _ in matches[:3]])):
+                                # Glare can make one card look like a new one. It is never added twice.
+                                workflow.status = "Same card as before - press A to add one more copy"
+                                print(workflow.status, flush=True)
+                                continue
+                            path = save_capture(crop)
+                            print(f"Saved: {path}", flush=True)
                             for card_id, score in matches[:3]:
                                 card = details[card_id]
                                 print(
@@ -234,6 +358,7 @@ def run():
                                     flush=True,
                                 )
                             workflow.process(matches, details)
+                            in_view = matches[0][0] if matches else None
                             report = feedback.build_report(scan_mode, frame.shape, matches, details,
                                                            trace, workflow)
                             workflow.attach_feedback(feedback.record(connection, crop, report),
@@ -241,18 +366,25 @@ def run():
                             if sound_on:
                                 sounds.play("confirm" if workflow.pending else
                                             "added" if matches else "nomatch")
-                            if not matches and scan_mode != "normal":
-                                workflow.status = "No match - adjust and press Space to retry"
+                            if not matches:
+                                workflow.status = (
+                                    "No match - adjust and press Space to retry" if scan_mode != "normal" else
+                                    "Can't read this card - still trying; tilt it, or take it away")
+                            if not tracker.holding:
+                                workflow.release_hold()  # already taken away while it was read
+                                in_view = None
                             if workflow.pending:
-                                previews = load_candidate_previews(frame, corners, workflow, scan_mode)
+                                previews = load_candidate_previews(frame, shown, workflow, scan_mode)
 
-                cv2.imshow(WINDOW, draw_frame(frame, corners, workflow, previews, scan_mode,
+                cv2.imshow(WINDOW, draw_frame(frame, shown, workflow, previews, scan_mode,
                                               inventory_label, sound_on))
                 key = cv2.waitKey(1) & 0xFF
+                if key == 255 and waiting_keys:
+                    key = waiting_keys.pop(0)
                 hold_present = tracker.captured and corners is not None
                 if key == 27 and workflow.browsing_printings:
                     workflow.show_top_candidates()
-                    previews = load_candidate_previews(frame, corners, workflow, scan_mode)
+                    previews = load_candidate_previews(frame, shown, workflow, scan_mode)
                     continue
                 if key in (ord("q"), ord("Q"), 27):
                     break
@@ -319,7 +451,7 @@ def run():
                         workflow.status = "Choose or skip the current match before opening inventory settings"
                         continue
                     workflow.status = "Settings open - scanning paused"
-                    cv2.imshow(WINDOW, draw_frame(frame, corners, workflow, previews, scan_mode,
+                    cv2.imshow(WINDOW, draw_frame(frame, shown, workflow, previews, scan_mode,
                                                   inventory_label, sound_on))
                     cv2.waitKey(1)
                     open_settings(connection)
@@ -350,6 +482,9 @@ def run():
                     workflow.status = "Sound on" if sound_on else "Sound off"
                     if sound_on:
                         sounds.play("added")
+                elif key in (ord("a"), ord("A")):
+                    if workflow.add_copy() and sound_on:
+                        sounds.play("added")
                 elif key in (ord("u"), ord("U")):
                     workflow.undo()
                 elif key in (ord("s"), ord("S")):
@@ -362,17 +497,19 @@ def run():
                 elif workflow.pending and key == ord("4"):
                     if workflow.browsing_printings:
                         workflow.show_top_candidates()
-                        previews = load_candidate_previews(frame, corners, workflow, scan_mode)
+                        previews = load_candidate_previews(frame, shown, workflow, scan_mode)
                     elif workflow.show_printings():
-                        previews = load_candidate_previews(frame, corners, workflow, scan_mode)
+                        previews = load_candidate_previews(frame, shown, workflow, scan_mode)
                 elif workflow.browsing_printings and key in (ord("p"), ord("P"), ord("n"), ord("N")):
                     delta = -1 if key in (ord("p"), ord("P")) else 1
                     if workflow.move_printings(delta):
-                        previews = load_candidate_previews(frame, corners, workflow, scan_mode)
+                        previews = load_candidate_previews(frame, shown, workflow, scan_mode)
                 elif workflow.pending and key in (ord("1"), ord("2"), ord("3"), 13):
                     workflow.select(0 if key == 13 else key - ord("1"), hold_present)
                     if not workflow.pending:
                         previews = []
+                        if hold_present:
+                            in_view = workflow.history[-1][0].scryfall_id
                 if cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
                     break
         finally:

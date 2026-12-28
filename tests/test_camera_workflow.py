@@ -21,6 +21,11 @@ def setUpModule():
     silence = patch.object(main.sounds, "play")
     silence.start()
     unittest.addModuleCleanup(silence.stop)
+    # Cards are read at once, so the number of camera pictures in a test doesn't depend on timing
+    # (test_reading covers reading beside the camera loop).
+    at_once = patch.object(main, "while_running", side_effect=lambda job, keep_alive: job())
+    at_once.start()
+    unittest.addModuleCleanup(at_once.stop)
     # The one-time improvement-data question is covered in test_feedback.
     no_question = patch.object(main, "ask_consent", return_value=False)
     no_question.start()

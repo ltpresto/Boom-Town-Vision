@@ -9,6 +9,7 @@ from contextlib import closing
 from pathlib import Path
 
 import cv2
+import numpy as np
 import pytesseract
 from rapidfuzz import fuzz, process
 
@@ -38,6 +39,14 @@ def tesseract_path():
     )
 
 
+def sharpen_text(gray, sigma, amount):
+    """Undo camera blur, spread the tones out and make the letters dark, the way Tesseract reads best."""
+    sharp = cv2.addWeighted(gray, 1 + amount, cv2.GaussianBlur(gray, (0, 0), sigma), -amount, 0)
+    low, high = np.percentile(sharp, (2, 98))
+    sharp = np.clip((sharp.astype(np.float32) - low) * 255 / max(high - low, 1), 0, 255).astype(np.uint8)
+    return 255 - sharp if np.median(sharp) < 0.45 * 255 else sharp
+
+
 def read_titles(card_image, region_coordinates=None, contrast_only=False, scale=None):
     if card_image is None or card_image.size == 0:
         raise ValueError("The card image is empty.")
@@ -45,29 +54,34 @@ def read_titles(card_image, region_coordinates=None, contrast_only=False, scale=
     left, top, right, bottom = (
         config.NAME_OCR_REGION if region_coordinates is None else region_coordinates
     )
-    region = card_image[int(top * height):int(bottom * height),
-                        int(left * width):int(right * width)]
-    if region.size == 0:
-        raise ValueError("The configured title region is empty.")
-    gray = cv2.cvtColor(region, cv2.COLOR_BGR2GRAY)
+
+    def crop(card_width, lower=0.0):
+        """The title in grey, as large as on a card picture this wide."""
+        region = card_image[int((top + lower) * height):int((bottom + lower) * height),
+                            int(left * width):int(right * width)]
+        if region.size == 0:
+            raise ValueError("The configured title region is empty.")
+        gray = cv2.cvtColor(region, cv2.COLOR_BGR2GRAY)
+        size = card_width / width
+        return gray if size == 1 else cv2.resize(gray, None, fx=size, fy=size, interpolation=cv2.INTER_CUBIC)
+
+    upright_width = min(width, height)  # split titles are read from a card turned sideways
     if scale is None:
         scale = config.NAME_OCR_SCALE
-    scaled = cv2.resize(
-        gray, None, fx=scale, fy=scale,
-        interpolation=cv2.INTER_CUBIC,
-    )
+    scaled = crop(width * scale * config.CARD_WIDTH / upright_width)
     if contrast_only:
         images = [cv2.createCLAHE(clipLimit=limit, tileGridSize=(8, 8)).apply(scaled)
                   for limit in (3.0, 5.0)]
     else:
-        sharpened = cv2.addWeighted(
-            scaled, 2.0, cv2.GaussianBlur(scaled, (0, 0), 1.0), -1.0, 0
-        )
+        # Measured on 125 hard webcam pictures: these four together read more titles than plain enlarging.
+        sharp_width = width * config.READING_WIDTH / upright_width
+        gray = crop(sharp_width)
         _, thresholded = cv2.threshold(
-            scaled, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
+            sharpen_text(gray, 4, 2.5), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
         )
         contrast = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(scaled)
-        images = (scaled, sharpened, thresholded, contrast)
+        images = (sharpen_text(gray, 5, 3.0), thresholded, contrast,
+                  sharpen_text(crop(sharp_width, 0.01), 4, 2.5))
     pytesseract.pytesseract.tesseract_cmd = tesseract_path()
     try:
         return [text.strip() for text in ocr_all(images, "--psm 7")]
@@ -254,6 +268,11 @@ class MagicIdentifier:
         return [(card_id, 0.80) for card_id in self.names.get(name, [])
                 if normalize_name(self.printing_names[card_id]) == name]
 
+    def identify_upside_down(self, card_image):
+        """The title read from the other end of the card; only a good reading counts."""
+        found = self.rank_readings(read_titles(cv2.rotate(card_image, cv2.ROTATE_180)), self.names)
+        return found if found and found[0][1] >= config.UPSIDE_DOWN_MIN_SCORE else []
+
     def identify_from_rules(self, card_image):
         readings = read_rules(card_image)
         verbs = {
@@ -303,6 +322,11 @@ class MagicIdentifier:
                            for card_id, score in matches]
                 card_image = alternate_card_image
                 trace["method"] = "binder_wide_crop"
+        if not matches or matches[0][1] < config.UPSIDE_DOWN_RETRY_THRESHOLD:
+            found = self.identify_upside_down(card_image)
+            if found and (not matches or found[0][1] > matches[0][1]):
+                matches, card_image, title_read = found, cv2.rotate(card_image, cv2.ROTATE_180), True
+                trace["method"] = "upside_down"
         if not matches or matches[0][1] < config.BASIC_LAND_RETRY_THRESHOLD:
             land_matches = self.identify_basic_land_type(card_image)
             if land_matches:

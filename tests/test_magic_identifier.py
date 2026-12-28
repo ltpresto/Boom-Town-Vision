@@ -200,6 +200,7 @@ class MagicIdentifierTests(unittest.TestCase):
     def test_basic_land_fallback_can_replace_weak_title_but_not_strong_title(self):
         readings = [["Basic Land - Island", "Basie Land - Island"], ["", ""]]
         with patch.object(self.identifier, "identify_names", return_value=[("other", 0.7)]), \
+             patch.object(self.identifier, "identify_upside_down", return_value=[]), \
              patch("magic_identifier.read_titles", side_effect=readings), \
              patch("magic_identifier.rank_printings", side_effect=lambda image, matches, path, **_: matches):
             matches = self.identifier.identify(self.image)
@@ -214,6 +215,7 @@ class MagicIdentifierTests(unittest.TestCase):
         readings = [["Basic Land - Island", "Basie Land - Island"], ["", ""]]
         with patch.object(self.identifier, "identify_names", return_value=[]), \
              patch("magic_identifier.read_titles", side_effect=readings), \
+             patch.object(self.identifier, "identify_upside_down", return_value=[]), \
              patch("printing_identifier.read_collector_text", return_value=["TST 1"]):
             matches = self.identifier.identify(self.image)
         self.assertEqual(matches[0][0], "island-1")
@@ -228,6 +230,27 @@ class MagicIdentifierTests(unittest.TestCase):
             matches = self.identifier.identify(self.image)
         self.assertTrue(matches)
         self.assertTrue(all(score < 0.9 for _, score in matches))
+
+    def test_upside_down_card_is_read_from_the_other_end(self):
+        image = np.zeros((880, 630, 3), dtype=np.uint8)
+        image[:440] = 200
+        seen = []
+
+        def titles(card, *_, **__):
+            upright = card[0, 0, 0] == 0
+            return ["Murder"] * 4 if upright else [""] * 4
+
+        def ranked(card, matches, path, **options):
+            seen.append((card[0, 0, 0], options["art_confirmation"]))
+            return matches
+
+        trace = {}
+        with patch("magic_identifier.read_titles", side_effect=titles), \
+             patch("magic_identifier.rank_printings", side_effect=ranked):
+            matches = self.identifier.identify(image, trace=trace)
+        self.assertEqual(self.identifier.printing_names[matches[0][0]], "Murder")
+        self.assertEqual(seen, [(0, True)])
+        self.assertEqual(trace["method"], "upside_down")
 
     def test_ocr_uses_title_region(self):
         with patch("magic_identifier.tesseract_path", return_value="tesseract"), \

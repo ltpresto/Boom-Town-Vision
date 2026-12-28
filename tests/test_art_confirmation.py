@@ -4,6 +4,7 @@ from unittest.mock import patch
 import numpy as np
 
 import config
+import printing_identifier
 from magic_identifier import MagicIdentifier
 from printing_identifier import confirm_by_artwork
 
@@ -100,6 +101,7 @@ class ConfirmationOnlyForReadTitlesTests(unittest.TestCase):
         identifier.database_path = "unused"
         with patch.object(identifier, "identify_names", return_value=list(names)), \
              patch.object(identifier, "identify_basic_land_type", return_value=[]), \
+             patch.object(identifier, "identify_upside_down", return_value=[]), \
              patch.object(identifier, "identify_from_rules", return_value=list(rules)), \
              patch("magic_identifier.rank_printings", return_value=[]) as rank:
             identifier.identify(np.zeros((88, 63, 3), dtype=np.uint8))
@@ -110,6 +112,44 @@ class ConfirmationOnlyForReadTitlesTests(unittest.TestCase):
 
     def test_rules_text_guess_never_auto_confirms(self):
         self.assertFalse(self.identify([], rules=[("one", 0.70)]))
+
+
+class PrintedCodeTests(unittest.TestCase):
+    DETAILS = {
+        "old": {"set_code": "abc", "collector_number": "7", "layout": "normal", "promo": False,
+                "image_pairs": [("a", "b")], "name": "Card"},
+        "new": {"set_code": "xyz", "collector_number": "9", "layout": "normal", "promo": False,
+                "image_pairs": [("a", "b")], "name": "Card"},
+    }
+
+    def rank(self, text, score, title_read=True, evidence=None):
+        with patch.object(printing_identifier, "reference_details", return_value=self.DETAILS), \
+             patch.object(printing_identifier, "read_collector_text", return_value=[text]), \
+             patch.object(printing_identifier, "compare_artwork", return_value=evidence or {}):
+            return printing_identifier.rank_printings(
+                np.zeros((88, 63, 3), dtype=np.uint8), [("old", score), ("new", score)], "unused", title_read)
+
+    def test_title_set_and_number_together_need_no_question(self):
+        matches = self.rank("C 0009 XYZ . EN", 0.87)
+        self.assertEqual(matches[0][0], "new")
+        self.assertGreater(matches[0][1], config.AUTO_LOG_CONFIDENCE)
+        for score, title_read in ((0.80, True), (0.87, False)):  # a weak title, or one only guessed
+            self.assertLess(self.rank("C 0009 XYZ . EN", score, title_read)[0][1], config.AUTO_LOG_CONFIDENCE)
+
+    def test_a_number_that_also_exists_with_a_star_is_asked(self):
+        starred = {**self.DETAILS, "old": {**self.DETAILS["new"], "collector_number": "9★"}}
+        with patch.object(self, "DETAILS", starred):
+            matches = self.rank("C 0009 XYZ . EN", 1.0)
+        self.assertLess(matches[0][1], config.AUTO_LOG_CONFIDENCE)
+        self.assertEqual(matches[0][1], matches[1][1])
+
+    def test_the_set_code_decides_between_reprints_with_the_same_art(self):
+        same_art = {"old": (4, 0.95), "new": (4, 0.95)}
+        matches = self.rank("XYZ . EN", 0.95, evidence=same_art)
+        self.assertEqual(matches[0][0], "new")
+        self.assertGreater(matches[0][1], config.AUTO_LOG_CONFIDENCE)
+        for text in ("", "ABC . EN XYZ . EN", "THE XYZ"):
+            self.assertLess(self.rank(text, 0.95, evidence=same_art)[0][1], config.AUTO_LOG_CONFIDENCE)
 
 
 if __name__ == "__main__":

@@ -10,11 +10,18 @@ from detection import flatten_card
 
 
 class SteadyTracker:
+    """One capture per card: again after the card leaves, or when another card is laid on top of it."""
+
     def __init__(self):
         self.anchor = None
         self.steady_since = None
         self.captured = False
         self.missing_since = None
+        self.last_hash = None
+        self.candidate_hash = None
+        self.looks = 0  # how often this card was looked at
+        self.not_before = float("-inf")
+        self.on_top = False  # the last capture was a card laid over the one before
 
     def reset_steady(self):
         """Restart the steady-hold timer, e.g. after a menu paused the camera."""
@@ -23,20 +30,67 @@ class SteadyTracker:
             self.steady_since = None
             self.missing_since = None
 
-    def update(self, corners, frame_shape, now):
-        """Return True once per steady hold, until the card leaves."""
-        if corners is None:
+    @property
+    def holding(self):
+        """Whether the card in view was already looked at."""
+        return self.captured or self.looks > 0
+
+    def look_again(self, now):
+        """The card couldn't be read: capture it once more after LOOK_AGAIN_SECONDS, if it is still there."""
+        self.captured = False
+        self.anchor = None
+        self.steady_since = None
+        self.not_before = now + config.LOOK_AGAIN_SECONDS
+
+    def _capture(self, corners, frame):
+        self.captured = True
+        self.anchor = None
+        self.steady_since = None
+        self.candidate_hash = None
+        self.last_hash = None if frame is None else _binder_art_hash(frame, corners)
+        self.looks += 1
+        return True
+
+    def _another_card(self, corners, frame_shape, now, frame, allow_capture):
+        """True once a card with other artwork lies steady where the captured one was."""
+        if frame is None or self.last_hash is None:
+            return False
+        current = _binder_art_hash(frame, corners)
+        if current - self.last_hash < config.BINDER_CHANGE_HASH_DISTANCE:
             self.anchor = None
-            self.steady_since = None
+            return False
+        diagonal = np.hypot(frame_shape[0], frame_shape[1])
+        if (self.anchor is None or current - self.candidate_hash > config.BINDER_STEADY_HASH_DISTANCE
+                or np.max(np.linalg.norm(corners - self.anchor, axis=1))
+                > diagonal * config.MAX_MOVEMENT_FRACTION):
+            self.anchor, self.candidate_hash, self.steady_since = corners.copy(), current, now
+            return False
+        if not allow_capture or now - self.steady_since < config.STEADY_SECONDS:
+            return False
+        self.looks = 0
+        self.on_top = True
+        return self._capture(corners, frame)
+
+    def update(self, corners, frame_shape, now, frame=None, allow_capture=True):
+        """Return True once per steady hold. With the frame, also when another card is laid on top."""
+        if corners is None:
             if self.missing_since is None:
                 self.missing_since = now
-            if now - self.missing_since >= config.REMOVAL_SECONDS:
+            missing = now - self.missing_since
+            if missing >= config.MISSING_GRACE_SECONDS:
+                self.anchor = None
+                self.steady_since = None
+            if missing >= config.REMOVAL_SECONDS:
                 self.captured = False
+                self.last_hash = None
+                self.looks = 0
+                self.on_top = False
+                self.not_before = float("-inf")
             return False
 
         self.missing_since = None
         if self.captured:
-            return False
+            return self._another_card(corners, frame_shape, now, frame, allow_capture)
 
         diagonal = np.hypot(frame_shape[0], frame_shape[1])
         if self.anchor is None or np.max(
@@ -46,18 +100,22 @@ class SteadyTracker:
             self.steady_since = now
             return False
 
-        if now - self.steady_since >= config.STEADY_SECONDS:
-            self.captured = True
-            return True
+        if (allow_capture and now >= self.not_before
+                and now - self.steady_since >= config.STEADY_SECONDS):
+            return self._capture(corners, frame)
         return False
 
 
-def _binder_art_hash(frame, corners):
-    card = flatten_card(frame, corners)
+def art_hash(card):
+    """What the artwork of a flattened card looks like."""
     height, width = card.shape[:2]
     art = card[int(height * 0.13):int(height * 0.55),
                int(width * 0.08):int(width * 0.92)]
     return imagehash.phash(Image.fromarray(cv2.cvtColor(art, cv2.COLOR_BGR2RGB)))
+
+
+def _binder_art_hash(frame, corners):
+    return art_hash(flatten_card(frame, corners))
 
 
 class BinderPageMotion:
@@ -161,6 +219,10 @@ class BinderTracker:
         self.last_hash = None
         self.candidate_hash = None
         self.page_motion = None
+
+    @property
+    def holding(self):
+        return self.captured
 
     def arm(self):
         self.armed = True

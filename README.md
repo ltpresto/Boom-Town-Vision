@@ -102,8 +102,8 @@ logs scans to a local collection after an automatic or manual match.
 
 5. Hold one card in view, with all four corners visible, for about one second.
    The outline turns green and a PNG is saved in `captures`. Follow the
-   confirmation prompts if they appear. Remove the card from view before
-   scanning another.
+   confirmation prompts if they appear. Then take the card away, or simply lay
+   the next one on top of it.
 
 ### Scanner keys
 
@@ -127,6 +127,8 @@ logs scans to a local collection after an automatic or manual match.
   database once to load each printing's special foils.
 - **R**: switch between Magic and Riftbound (see below). The switch at the top right shows the
   chosen game, and it is remembered.
+- **A**: add one more copy of the last scanned card, with the same finish. For a
+  playset, scan one and press **A** three times. **U** takes them back one by one.
 - **U**: undo the last scan in this scanner session.
 - **V**: mute or unmute the scan beeps: one high beep when a card is added, two
   rising beeps when you need to choose, and a low beep when nothing matched, so a
@@ -163,12 +165,28 @@ cards added this session. The terminal prints each saved file's path. Captures a
 The requested camera resolution is a preference; the webcam may use a
 different resolution.
 
+The picture keeps moving while a card is read, and keys pressed meanwhile are carried
+out right after. The sharpest picture of the hold is read, not whichever came last.
+If the result isn't certain and the card is still there, a second picture is read and
+the better result is kept. A card that can't be read is tried again by itself while it
+stays in view (`MAX_LOOKS` in `config.py`).
+
+A card laid on top of the last one is scanned as a new card when its artwork differs.
+If the reading then says it is the same printing as before (glare can change how a
+card looks), it is not added again; the status bar says so and **A** adds a copy. So
+two identical cards in a row need **A**, or a moment without a card in between.
+
+### How the outline is found
+
+Two small neural networks (`models`, `outline.py`) find the card: one looks at the
+whole picture, the other places the corners from up close. They run on the processor
+through OpenCV, offline. They were taught only on made-up scenes; the scripts are in
+`tools/outline`. The older search for closed edges is still used where they are unsure.
+
 ### Troubleshooting and tuning
 
 - Use good lighting, avoid glare, and keep the card distinct from the background.
-- Sleeves can create reflections or broken edges; the detector tries to bridge
-  small gaps in the outline, including when artwork forms an inner rectangle.
-  Keep the entire card in view. If it still struggles, tilt the light away from
+- Sleeves can create reflections. Keep the entire card in view. If it still struggles, tilt the light away from
   the sleeve and use a contrasting background.
 - Full-art basic lands can also be suggested from their basic land type line
   when the title is unclear. These suggestions require confirmation. Other
@@ -188,8 +206,8 @@ different resolution.
   `config.py`. The aspect-ratio check is approximate and may reject steeply
   tilted cards or detect card-shaped objects that aren't cards. Increase
   `MIN_CARD_AREA_FRACTION` if smaller background objects trigger detections.
-- The crop is rotated to portrait, but upside-down cards and cards held sideways
-  may require manual rotation. Card orientation recognition is not yet included.
+- Upside-down Magic cards are recognised by their title from the other end. Cards
+  held sideways are turned upright first.
 - The scanner window uses the Windows Times New Roman font. If it is installed
   elsewhere, set `UI_FONT_PATH` in `config.py`.
 
@@ -222,7 +240,7 @@ schema stores collection records separately from reference data.
 After loading the reference database, the camera reads the title of each saved
 crop using multiple image enhancements. The camera window shows the best
 possible printing; the terminal lists up to three printing suggestions.
-Remove the card to try another.
+Show another card, or lay it on top.
 
 If the usual title area cannot be read, it also tries a lower title position,
 which can help when a sleeve shifts the card within the detected outline. Those
