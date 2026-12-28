@@ -125,6 +125,8 @@ logs scans to a local collection after an automatic or manual match.
   of the same foil. 1-9 choose, P/N change pages, 0 turns it off. The status bar
   shows the active type. The first launch after updating re-imports the card
   database once to load each printing's special foils.
+- **R**: switch between Magic and Riftbound (see below). The switch at the top right shows the
+  chosen game, and it is remembered.
 - **U**: undo the last scan in this scanner session.
 - **V**: mute or unmute the scan beeps: one high beep when a card is added, two
   rising beeps when you need to choose, and a low beep when nothing matched, so a
@@ -325,6 +327,25 @@ Export to CSV (choose a new filename; existing files are not overwritten):
 ```
 
 The collection database and the example export path are ignored by Git.
+
+## Riftbound
+
+Press **R** to scan Riftbound cards; the scanner never guesses the game. A card is added automatically
+only when its picture clearly matches one card and the printed set and number (or, if that can't be
+read, the name) say the same. Otherwise it asks. Signed cards look exactly like their unsigned version,
+so those always ask. Battlefields can be shown either way round. Only non-foil and foil are offered, and
+a card that comes in just one of them is recorded as that.
+
+`riftbound.json` lists every card with its finishes and what its picture looks like; no card pictures are
+included. The pictures shown when choosing are downloaded from Riot's site and cached like Scryfall's.
+Promos are not in the list. For a new set, replace the file with a newer one (the phone scanner's
+`tools/build-riftbound.py` makes it) and run the tests; the scanner copies it into its database by itself.
+In the database and the CSV export, the `scryfall_id` column holds the printed code, such as
+`OGN-007a/298`, for Riftbound cards. The recognition rules are in `riftbound_identifier.py`.
+
+Boom Town Vision isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or
+anyone officially involved in producing or managing Riot Games properties. Riot Games, and all associated
+properties are trademarks or registered trademarks of Riot Games, Inc.
 
 ## Optional: send scans to Card Inventory
 

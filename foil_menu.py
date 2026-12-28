@@ -9,9 +9,9 @@ from ui_text import draw_text, fit_text
 PER_PAGE = 9
 
 
-def choose_foil_mode(window, current, counts=None):
+def choose_foil_mode(window, current, counts=None, game="magic"):
     """Show the finish list, special foils by printing count; return the chosen code or None."""
-    finishes = ordered_finishes(counts or {})
+    finishes = ordered_finishes(counts or {}, game)
     pages = (len(finishes) + PER_PAGE - 1) // PER_PAGE
     codes = [code for code, _ in finishes]
     page = codes.index(current) // PER_PAGE if current in codes else 0

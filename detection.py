@@ -105,21 +105,20 @@ def expanded_card_corners(frame, corners, margin):
     return expanded
 
 
-def flatten_card(frame, corners):
+def flatten_card(frame, corners, scale=1):
     corners = order_corners(corners)
     sides = np.linalg.norm(np.roll(corners, -1, axis=0) - corners, axis=1)
     if sides[0] + sides[2] > sides[1] + sides[3]:
         corners = np.roll(corners, -1, axis=0)
+    width, height = config.CARD_WIDTH * scale, config.CARD_HEIGHT * scale
     destination = np.array(
         [
             [0, 0],
-            [config.CARD_WIDTH - 1, 0],
-            [config.CARD_WIDTH - 1, config.CARD_HEIGHT - 1],
-            [0, config.CARD_HEIGHT - 1],
+            [width - 1, 0],
+            [width - 1, height - 1],
+            [0, height - 1],
         ],
         dtype=np.float32,
     )
     transform = cv2.getPerspectiveTransform(corners, destination)
-    return cv2.warpPerspective(
-        frame, transform, (config.CARD_WIDTH, config.CARD_HEIGHT)
-    )
+    return cv2.warpPerspective(frame, transform, (width, height))

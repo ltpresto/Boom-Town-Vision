@@ -90,11 +90,11 @@ def reference_details_from_connection(connection, ids):
         placeholders = ",".join("?" for _ in batch)
         rows = connection.execute(
             "SELECT scryfall_id, name, set_code, set_name, collector_number, "
-            "layout, art_image_url, normal_image_url, card_faces, promo FROM reference_cards "
-            f"WHERE game = 'magic' AND scryfall_id IN ({placeholders})",
+            "layout, art_image_url, normal_image_url, card_faces, promo, game FROM reference_cards "
+            f"WHERE scryfall_id IN ({placeholders})",
             batch,
         )
-        for card_id, name, set_code, set_name, number, layout, art, normal, faces, promo in rows:
+        for card_id, name, set_code, set_name, number, layout, art, normal, faces, promo, game in rows:
             faces = json.loads(faces)
             urls = [art] if art else []
             urls.extend(
@@ -120,7 +120,7 @@ def reference_details_from_connection(connection, ids):
                 "collector_number": number, "layout": layout, "art_urls": urls,
                 "normal_urls": normal_urls,
                 "image_pairs": image_pairs,
-                "promo": bool(promo),
+                "promo": bool(promo), "game": game,
             }
     missing = set(ids) - details.keys()
     if missing:
@@ -193,10 +193,10 @@ class ArtCache:
         image = self.get_image(url)
         return imagehash.phash(image) if image is not None else None
 
-    def get_image(self, url):
+    def get_image(self, url, host="cards.scryfall.io"):
         parsed = urlparse(url)
-        if parsed.scheme != "https" or parsed.hostname != "cards.scryfall.io":
-            raise ValueError("Artwork URL is not an HTTPS Scryfall image URL.")
+        if parsed.scheme != "https" or parsed.hostname != host:
+            raise ValueError(f"Artwork URL is not an HTTPS image URL on {host}.")
         path = self.directory / (hashlib.sha256(url.encode("utf-8")).hexdigest() + ".jpg")
         if path.is_file():
             with Image.open(path) as image:
@@ -209,15 +209,17 @@ class ArtCache:
                 time.sleep(delay)
         ArtCache.last_request = time.monotonic()
         self.downloads += 1
-        with self.session.get(url, timeout=(10, 20), stream=True, allow_redirects=False) as response:
+        options = {} if host == "cards.scryfall.io" else {"headers": {"User-Agent": config.RIOT_USER_AGENT}}
+        with self.session.get(url, timeout=(10, 20), stream=True, allow_redirects=False,
+                              **options) as response:
             response.raise_for_status()
             if response.is_redirect:
-                raise ValueError("Scryfall artwork request unexpectedly redirected.")
+                raise ValueError("The artwork request unexpectedly redirected.")
             content = bytearray()
             for chunk in response.iter_content(chunk_size=65536):
                 content.extend(chunk)
                 if len(content) > 5 * 1024 * 1024:
-                    raise ValueError("Scryfall artwork image exceeds the size limit.")
+                    raise ValueError("The artwork image exceeds the size limit.")
         with Image.open(io.BytesIO(content)) as image:
             result = image.convert("RGB")
         self.directory.mkdir(parents=True, exist_ok=True)

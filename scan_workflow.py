@@ -17,6 +17,7 @@ PRINTINGS_PER_PAGE = 3
 class ScanWorkflow:
     def __init__(self, connection):
         self.connection = connection
+        self.game = "magic"  # chosen with R
         self.foil_mode = "nonfoil"  # chosen with G; every new scan starts with it
         self.finish = self.foil_mode
         self.pending = []
@@ -72,9 +73,9 @@ class ScanWorkflow:
         name = self.details[self.pending[0][0]]["name"]
         rows = self.connection.execute(
             "SELECT scryfall_id FROM reference_cards "
-            "WHERE game='magic' AND lang='en' AND name=? "
+            "WHERE game=? AND lang='en' AND name=? "
             "ORDER BY set_name COLLATE NOCASE, collector_number, scryfall_id",
-            (name,),
+            (self.game, name),
         ).fetchall()
         ids = [row[0] for row in rows]
         if len(ids) <= PRINTINGS_PER_PAGE:
@@ -132,7 +133,11 @@ class ScanWorkflow:
         self.browsing_printings = False
 
     def _log(self, card_id, hold_present, sent_candidates=None):
-        scan = add_scan(self.connection, card_id, self.finish)
+        if self.game == "riftbound":  # recorded only as a finish the card really comes in
+            options = self.finish_options(card_id)
+            if self.finish not in options:
+                self.finish = options[0]
+        scan = add_scan(self.connection, card_id, self.finish, self.game)
         self.history.append((scan, self.details[card_id]))
         # A card the user picked is certain; send it alone at full score.
         inventory_sync.enqueue(self.connection, scan, sent_candidates or [(card_id, 1.0)])
@@ -174,6 +179,14 @@ class ScanWorkflow:
         else:
             self.status = "Nothing to skip"
 
+    def set_game(self, game):
+        """R: the game every new scan is read as. The special foils belong to Magic."""
+        self.game = game
+        if game == "riftbound" and self.foil_mode not in ("nonfoil", "foil"):
+            self.foil_mode = "nonfoil"
+        self.release_hold()
+        self.finish = self.foil_mode
+
     def set_foil_mode(self, finish):
         """G: use this finish for every new scan until another is chosen."""
         self.foil_mode = finish
@@ -188,7 +201,7 @@ class ScanWorkflow:
             "SELECT finishes, promo_types FROM reference_cards WHERE scryfall_id=?", (card_id,)
         ).fetchone()
         options = printing_finishes(*row) if row else []
-        if len(options) < 2:
+        if len(options) < 2 and not (options and self.game == "riftbound"):
             options = list(dict.fromkeys(["nonfoil", "foil", *options]))
         return options
 
@@ -198,6 +211,9 @@ class ScanWorkflow:
             scan, card = self.history[-1]
             if scan == self.hold_scan:
                 new_finish = next_finish(self.finish_options(scan.scryfall_id), scan.finish)
+                if new_finish == scan.finish:
+                    self.status = f"This card only comes as {finish_label(new_finish).lower()}"
+                    return
                 updated = change_scan_finish(self.connection, scan, new_finish)
                 self.history[-1] = (updated, card)
                 self.hold_scan = updated

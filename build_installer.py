@@ -88,7 +88,8 @@ def main():
 
     subprocess.run(
         [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir",
-         "--name", "BoomTownVision", "app_launcher.py"],
+         "--name", "BoomTownVision",
+         "--add-data", "riftbound.json;.", "app_launcher.py"],
         cwd=ROOT, check=True,
     )
     copy_dependency_notices()

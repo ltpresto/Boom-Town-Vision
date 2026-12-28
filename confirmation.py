@@ -11,6 +11,10 @@ from printing_identifier import ArtCache
 from ui_text import draw_text, fit_text
 
 
+# Riftbound pictures come straight from Riot; every other card's from Scryfall.
+RIOT_IMAGE_HOST = "cmsassets.rgpub.io"
+
+
 def load_previews(matches, details):
     previews = []
     cache = ArtCache(config.ART_CACHE_DIR)
@@ -25,7 +29,8 @@ def load_previews(matches, details):
                 if failed:
                     break
                 try:
-                    image = cache.get_image(url)
+                    image = (cache.get_image(url, RIOT_IMAGE_HOST)
+                             if details[card_id].get("game") == "riftbound" else cache.get_image(url))
                     if image is None:
                         print("Warning: reference image download limit reached.", file=sys.stderr, flush=True)
                         failed = True
@@ -51,7 +56,8 @@ def draw_candidates(matches, details, previews, width):
         card = details[card_id]
         images = previews[index]
         if images:
-            slot_width = min(105, (column_width - 20) // len(images))
+            sideways = len(images) == 1 and images[0].shape[1] > images[0].shape[0]
+            slot_width = min(200 if sideways else 105, (column_width - 20) // len(images))
             for face_index, image in enumerate(images):
                 scale = min(slot_width / image.shape[1], 150 / image.shape[0])
                 resized = cv2.resize(

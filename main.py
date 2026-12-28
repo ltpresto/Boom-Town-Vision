@@ -21,7 +21,9 @@ from database import open_database
 from finishes import label as finish_label, special_counts
 from foil_menu import choose_foil_mode
 import feedback
+import games
 import inventory_sync
+import riftbound_identifier
 import sounds
 from feedback import ask_consent
 from inventory_settings import open_settings
@@ -51,6 +53,22 @@ def make_tracker(scan_mode, armed=True):
     if scan_mode == "normal":
         return SteadyTracker()
     return BinderTracker(automatic=scan_mode == "binder_auto", armed=armed)
+
+
+def draw_game_switch(display, game):
+    """Draw the Magic / Riftbound switch top right, the chosen game filled in; returns its labels."""
+    right, top, bottom = display.shape[1] - 12, 54, 80
+    labels = []
+    for code, name in reversed(games.GAMES):
+        size = round(load_font(18).getlength(name))
+        left = right - size - 20
+        chosen = code == game
+        cv2.rectangle(display, (left, top), (right, bottom), (240, 240, 240) if chosen else (45, 40, 35), -1)
+        cv2.rectangle(display, (left, top), (right, bottom), (240, 240, 240), 1)
+        labels.append((name, (left + 10, top + 2), 18, (20, 20, 20) if chosen else (200, 200, 200), 0))
+        right = left
+    labels.append(("R:", (right - 26, top + 2), 18, (255, 255, 255), 2))
+    return labels
 
 
 def draw_frame(frame, corners, workflow, previews, scan_mode="normal", inventory_label=None,
@@ -88,7 +106,8 @@ def draw_frame(frame, corners, workflow, previews, scan_mode="normal", inventory
     labels = [
         (status, (12, 5), 22, color, 2),
         (fit_text(controls, 16, width - 24), (12, 32), 16, (255, 255, 255), 2),
-        (fit_text(finish, 18, width - 24), (12, 54), 18, finish_color, 2),
+        (fit_text(finish, 18, width - 270), (12, 54), 18, finish_color, 2),
+        *draw_game_switch(display, workflow.game),
     ]
     if inventory_label:
         on = inventory_label.endswith("ON")
@@ -118,6 +137,9 @@ def run():
     with closing(open_database()) as connection:
         workflow = ScanWorkflow(connection)
         menu = CollectionMenu(connection)
+        workflow.set_game(games.saved_game(connection))
+        if workflow.game == "riftbound":
+            riftbound_identifier.prepare(connection)
         camera = None
         scan_mode = saved_scan_mode(connection)
         tracker = make_tracker(scan_mode)
@@ -159,6 +181,8 @@ def run():
                     last_processed = now
                     corners = (detect_card(frame) if scan_mode == "normal" else
                                detect_card(frame, centered=True))
+                    if corners is None and workflow.game == "riftbound":
+                        corners = riftbound_identifier.find_card(frame, centered=scan_mode != "normal")
                     was_captured = tracker.captured
                     if scan_mode != "normal":
                         triggered = tracker.update(
@@ -185,7 +209,10 @@ def run():
                                                           inventory_label, sound_on))
                             if cv2.waitKey(1) & 0xFF in (ord("q"), ord("Q"), 27):
                                 break
-                            if scan_mode == "normal":
+                            if workflow.game == "riftbound":
+                                trace = {}
+                                matches = riftbound_identifier.identify(frame, corners, trace)
+                            elif scan_mode == "normal":
                                 trace = {}
                                 matches = identify(crop, trace=trace)
                             else:
@@ -244,6 +271,18 @@ def run():
                                        else "Show a card to the camera")
                     corners = None
                     last_processed = float("-inf")
+                elif key in (ord("r"), ord("R")):
+                    if workflow.pending:
+                        workflow.status = "Choose or skip the current match before changing the game"
+                        continue
+                    game = games.next_game(workflow.game)
+                    if game == "riftbound":
+                        riftbound_identifier.prepare(connection)
+                    games.save_game(connection, game)
+                    workflow.set_game(game)
+                    workflow.status = f"Scanning {games.label(game)}" + (
+                        " - take the card away and show it again" if tracker.captured else "")
+                    print(workflow.status, flush=True)
                 elif key == 32 and scan_mode != "normal":
                     if workflow.pending:
                         workflow.status = "Choose or skip the current match before scanning"
@@ -301,7 +340,7 @@ def run():
                 elif key in (ord("g"), ord("G")):
                     if foil_counts is None:  # counted once per session (~0.4 s)
                         foil_counts = special_counts(connection)
-                    chosen = choose_foil_mode(WINDOW, workflow.foil_mode, foil_counts)
+                    chosen = choose_foil_mode(WINDOW, workflow.foil_mode, foil_counts, workflow.game)
                     if chosen is not None:
                         workflow.set_foil_mode(chosen)
                     tracker.reset_steady()

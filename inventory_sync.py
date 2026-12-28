@@ -42,6 +42,18 @@ def ensure_schema(connection):
         )
         """
     )
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(inventory_outbox)")}
+    if "game" not in columns:  # made before Riftbound: everything queued so far is Magic
+        try:
+            with connection:
+                connection.execute("ALTER TABLE inventory_outbox ADD COLUMN game TEXT NOT NULL DEFAULT 'magic'")
+        except sqlite3.OperationalError as error:
+            if "duplicate column" not in str(error):  # the sending thread may have just added it
+                raise
+
+
+# How the inventory calls each game's card id.
+CARD_ID_KEYS = {"magic": "scryfall_id", "riftbound": "riftbound_id"}
 
 
 def _get(connection, key):
@@ -98,7 +110,7 @@ def install_id(connection):
 # ------------------------------------------------------------------ queue (main thread)
 
 def enqueue(connection, scan, candidates, delay=None):
-    """Queue a logged scan. candidates: [(scryfall_id, score), ...], best first."""
+    """Queue a logged scan. candidates: [(card id, score), ...], best first."""
     if settings(connection) is None or scan.history_id is None or not auto_add_enabled(connection):
         return False
     ensure_schema(connection)
@@ -107,9 +119,9 @@ def enqueue(connection, scan, candidates, delay=None):
     payload = json.dumps([[card_id, round(float(score), 4)] for card_id, score in candidates])
     with connection:
         connection.execute(
-            "INSERT INTO inventory_outbox (history_id, idempotency_key, candidates, finish, send_after) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (scan.history_id, key, payload, scan.finish, time.time() + delay),
+            "INSERT INTO inventory_outbox (history_id, idempotency_key, candidates, finish, send_after, game) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (scan.history_id, key, payload, scan.finish, time.time() + delay, scan.game),
         )
     return True
 
@@ -159,12 +171,12 @@ class AuthError(Exception):
     """The token was refused; stop sending until reconnected."""
 
 
-def post_scan(conf, key, candidates, finish, session=requests):
+def post_scan(conf, key, candidates, finish, session=requests, game="magic"):
     body = {
         "idempotency_key": key,
-        "game_slug": "magic",
+        "game_slug": game,
         "finish_code": finish,
-        "candidates": [{"scryfall_id": card_id, "score": score} for card_id, score in candidates],
+        "candidates": [{CARD_ID_KEYS[game]: card_id, "score": score} for card_id, score in candidates],
     }
     try:
         response = session.post(
@@ -189,11 +201,11 @@ def send_due(connection, conf, now=None, session=requests, log=print):
     now = time.time() if now is None else now
     sent = 0
     rows = connection.execute(
-        "SELECT history_id, idempotency_key, candidates, finish, attempts FROM inventory_outbox "
+        "SELECT history_id, idempotency_key, candidates, finish, attempts, game FROM inventory_outbox "
         "WHERE state='pending' AND send_after<=? ORDER BY history_id",
         (now,),
     ).fetchall()
-    for history_id, key, candidates, finish, attempts in rows:
+    for history_id, key, candidates, finish, attempts, game in rows:
         with connection:
             claimed = connection.execute(
                 "UPDATE inventory_outbox SET state='sending' "
@@ -203,7 +215,7 @@ def send_due(connection, conf, now=None, session=requests, log=print):
         if not claimed:
             continue  # cancelled or changed since read; pick it up next round
         try:
-            result = post_scan(conf, key, json.loads(candidates), finish, session)
+            result = post_scan(conf, key, json.loads(candidates), finish, session, game)
         except AuthError:
             with connection:
                 connection.execute(

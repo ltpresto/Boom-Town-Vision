@@ -42,6 +42,8 @@ BASIC_LAND_TYPE_REGION = (0.18, 0.835, 0.66, 0.91)
 BASIC_LAND_RETRY_THRESHOLD = 0.80
 
 DATA_DIR = APP_DATA_DIR / "data"
+RIFTBOUND_DATA_PATH = Path(__file__).resolve().parent / "riftbound.json"
+RIOT_USER_AGENT = "CardScanner/1.0"
 DATABASE_PATH = DATA_DIR / "collection.sqlite3"
 SCRYFALL_CACHE_PATH = DATA_DIR / "scryfall-default-cards.jsonl.gz"
 SCRYFALL_MAX_AGE_DAYS = 30

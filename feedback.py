@@ -105,6 +105,7 @@ def build_report(scan_mode, frame_shape, matches, details, trace, workflow):
         "schema": SCHEMA,
         "scanned_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%MZ"),
         "scan_mode": scan_mode,
+        "game": workflow.game,
         "frame": [int(frame_shape[1]), int(frame_shape[0])],
         "method": trace.get("method"),
         "collector_number_read": trace.get("collector_match", False),

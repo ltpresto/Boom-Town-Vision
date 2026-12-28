@@ -76,7 +76,9 @@ def special_counts(connection):
     return {code: count for code, count in rows if code in SPECIAL_FINISHES}
 
 
-def ordered_finishes(counts):
-    """Non-foil, foil and etched first, then special foils from most printings to fewest."""
+def ordered_finishes(counts, game="magic"):
+    """Non-foil, foil and etched first, then special foils from most printings to fewest. Riftbound has only the first two."""
+    if game == "riftbound":
+        return list(FINISHES[:2])
     specials = sorted(FINISHES[3:], key=lambda item: -counts.get(item[0], 0))
     return list(FINISHES[:3]) + specials
