@@ -34,7 +34,7 @@ tagged `v` followed by that version (for example `v1.2.0`). The app checks
 the latest public release only; a release must have GitHub's SHA-256 asset
 digest. Future installers must retain the update-approval and restart handling
 in `installer.iss`. Downloaded update installers are stored in the installed app's
-`data\updates` folder and replaced by the next update.
+`data\updates` folder and removed the next time the app opens.
 
 Open **BOOM TOWN VISION** from the Start menu. On first launch, keep the terminal
 window open while the app downloads and imports the Scryfall database. This
@@ -119,7 +119,8 @@ logs scans to a local collection after an automatic or manual match.
   in view, it changes only that scan's finish and steps through the finishes that
   printing really comes in, special foils included (for example non-foil → foil →
   surge foil → non-foil), from Scryfall's data. New holds start at the **G** foil
-  type, or nonfoil when none is chosen.
+  type, or nonfoil when none is chosen. A printing that isn't made in nonfoil is
+  recorded as its foil (or etched) version by itself.
 - **G**: choose a foil type (Surge, Galaxy, Textured, Gilded, Halo, Serialized and
   every other Scryfall special foil, most common first) that every new scan is recorded as, for a stack
   of the same foil. 1-9 choose, P/N change pages, 0 turns it off. The status bar
@@ -157,7 +158,8 @@ logs scans to a local collection after an automatic or manual match.
   changing modes. If the title is unreadable, binder mode also tries a slightly
   wider crop when it fits in the frame; matches from that fallback need
   confirmation.
-- **Q** or **Esc**: quit.
+- **Q** or **Esc**: quit. After a scan, or while a choice is open, it asks for a second press within
+  five seconds, because **Q** is right above **A** and closing ends what **U** can undo.
 
 The window displays the detection status and, on its own line, the finish the
 next scan will be recorded as (gold for any foil). The bottom corner counts the
@@ -223,7 +225,9 @@ then download and import the data:
 
 The first run downloads Scryfall's compressed Default Cards JSON Lines file and
 streams English printings into `data\collection.sqlite3`. This can take several minutes and
-requires substantial disk space. Later runs use the cached file unless it is
+requires substantial disk space. Cards released later can't be recognised until the list is
+downloaded again: the installed app asks when it opens once the list is `SCRYFALL_MAX_AGE_DAYS`
+(30) days old, and again a week after a No. Later runs use the cached file unless it is
 older than `SCRYFALL_MAX_AGE_DAYS` in `config.py`. To force a fresh download:
 
 ```powershell
@@ -254,7 +258,7 @@ printings. If the standard title cannot be read, it also checks both sideways
 split-card title bars. A clear match on both bars is preferred; if one is
 unreadable, a strong match on the other can be suggested with a lower score.
 Other unusual layouts,
-upside-down cards, blurry text, and glare may need a clearer image or fail to
+blurry text, and glare may need a clearer image or fail to
 match. Very blurry images may still produce the wrong suggestion,
 so check the result. `NAME_OCR_REGION` and matching thresholds in `config.py`
 can be adjusted. Restart the program after changing settings or refreshing data.
@@ -324,7 +328,7 @@ Undo only covers scans made during the current run.
 
 Press **M** in the scanner to open its menu. Press **C** for the collection,
 grouped by printing and finish with quantities and a total card count, or **H** for individual scans,
-newest first. Use **P** and **N** to move between pages, then **M** or **Esc**
+newest first, with this computer's own time. Use **P** and **N** to move between pages, then **M** or **Esc**
 to return to the camera. Scanning is paused while the menu is open.
 
 Individual scan history starts with scans made after this feature was added;

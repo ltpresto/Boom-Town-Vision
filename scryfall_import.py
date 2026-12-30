@@ -8,6 +8,7 @@ import sqlite3
 import sys
 import tempfile
 import time
+import zlib
 from pathlib import Path
 
 import ijson
@@ -42,7 +43,7 @@ def printing_row(card):
     )
 
 
-def import_file(connection, path):
+def import_file(connection, path, progress=lambda text: None):
     """Atomically refresh English printings; retain owned obsolete printings."""
     columns = ", ".join(COLUMNS)
     placeholders = ", ".join("?" for _ in COLUMNS)
@@ -69,6 +70,7 @@ def import_file(connection, path):
                         batch,
                     )
                     batch.clear()
+                    progress(f"Reading the new list: {count:,} cards")
                     if count % 10000 == 0:
                         print(f"Read {count:,} English printings...", flush=True)
         if batch:
@@ -124,7 +126,7 @@ def cache_is_fresh(path):
     return time.time() - path.stat().st_mtime < config.SCRYFALL_MAX_AGE_DAYS * 86400
 
 
-def download_to_temporary_file(cache_path):
+def download_to_temporary_file(cache_path, progress=lambda text: None):
     """Return a temporary file path, leaving any existing cache untouched."""
     cache_path = Path(cache_path)
     cache_path.parent.mkdir(parents=True, exist_ok=True)
@@ -152,9 +154,12 @@ def download_to_temporary_file(cache_path):
                 temporary = Path(output.name)
                 with session.get(url, stream=True, timeout=(10, 60)) as response:
                     response.raise_for_status()
+                    received = 0
                     for chunk in response.iter_content(chunk_size=1024 * 1024):
                         if chunk:
                             output.write(chunk)
+                            received += len(chunk)
+                            progress(f"Downloading: {received / 1024 / 1024:.0f} MB")
             return temporary
         except (OSError, requests.RequestException):
             if temporary is not None:
@@ -162,7 +167,15 @@ def download_to_temporary_file(cache_path):
             raise
 
 
-def main(argv=None):
+def reference_age_days():
+    """How old the downloaded card list is, or None when that isn't known."""
+    try:
+        return (time.time() - config.SCRYFALL_CACHE_PATH.stat().st_mtime) / 86400
+    except OSError:
+        return None
+
+
+def main(argv=None, progress=lambda text: None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--refresh", action="store_true", help="Download a fresh bulk file")
     args = parser.parse_args(argv)
@@ -170,7 +183,7 @@ def main(argv=None):
     temporary = None
     try:
         if args.refresh or not cache_is_fresh(cache):
-            temporary = download_to_temporary_file(cache)
+            temporary = download_to_temporary_file(cache, progress)
             source = temporary
         else:
             print(f"Using cached file: {cache}", flush=True)
@@ -178,7 +191,7 @@ def main(argv=None):
         print("Importing English printings...", flush=True)
         connection = open_database()
         try:
-            count = import_file(connection, source)
+            count = import_file(connection, source, progress)
         finally:
             connection.close()
         if temporary is not None:
@@ -186,7 +199,7 @@ def main(argv=None):
             temporary = None
         print(f"Imported {count:,} printings into {config.DATABASE_PATH}")
     except (OSError, requests.RequestException, sqlite3.Error, ValueError,
-            KeyError, TypeError, ijson.JSONError) as error:
+            KeyError, TypeError, EOFError, zlib.error, ijson.JSONError) as error:
         print(f"Import failed: {error}", file=sys.stderr)
         return 1
     finally:

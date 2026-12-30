@@ -84,7 +84,7 @@ class CameraWorkflowTests(unittest.TestCase):
                  patch.object(main, "open_database", side_effect=lambda: open_database(path)), \
                  patch.object(main, "open_camera", return_value=device), \
                  patch.object(main, "detect_card", return_value=corners), \
-                 patch("tracker._binder_art_hash", side_effect=[first, first, second, second, second]), \
+                 patch("tracker._binder_art_hash", side_effect=[first, first, second, second, second, second]), \
                  patch.object(main, "flatten_card", return_value=frame), \
                  patch.object(main, "save_capture", return_value=Path("capture.png")), \
                  patch.object(main, "identify", side_effect=[[("one", 0.99)], [("two", 0.99)]]) as identify, \
@@ -92,7 +92,7 @@ class CameraWorkflowTests(unittest.TestCase):
                  patch.object(main, "draw_frame", return_value=frame), \
                  patch.object(main.time, "monotonic", side_effect=lambda: next(clock)), \
                  patch.object(main.cv2, "imshow"), \
-                 patch.object(main.cv2, "waitKey", side_effect=[255, 255, 255, 255, 255, 255, ord("q")]), \
+                 patch.object(main.cv2, "waitKey", side_effect=[255, 255, 255, 255, 255, 255, ord("q"), ord("q")]), \
                  patch.object(main.cv2, "getWindowProperty", return_value=1), \
                  patch.object(main.cv2, "destroyAllWindows"):
                 main.run()
@@ -134,7 +134,7 @@ class CameraWorkflowTests(unittest.TestCase):
                  patch.object(main, "draw_frame", return_value=frame), \
                  patch.object(main.time, "monotonic", side_effect=lambda: next(clock)), \
                  patch.object(main.cv2, "imshow"), \
-                 patch.object(main.cv2, "waitKey", side_effect=[32, 255, 255, 255, 255, 32, 255, 255, ord("q")]), \
+                 patch.object(main.cv2, "waitKey", side_effect=[32, 255, 255, 255, 255, 32, 255, 255, ord("q"), ord("q")]), \
                  patch.object(main.cv2, "getWindowProperty", return_value=1), \
                  patch.object(main.cv2, "destroyAllWindows"):
                 main.run()
@@ -167,7 +167,7 @@ class CameraWorkflowTests(unittest.TestCase):
             frames.extend([page[:, 250:1050].copy()] * 3)
             corners = np.float32([[300, 160], [499, 160], [499, 439], [300, 439]])
             device = MagicMock()
-            device.read.side_effect = [(True, frame) for frame in frames]
+            device.read.side_effect = [(True, frame) for frame in frames + frames[-1:]]
             details = {"one": {"name": "One", "set_code": "tst", "set_name": "Test",
                                "collector_number": "1", "normal_urls": []}}
             clock = count(step=2)
@@ -178,11 +178,11 @@ class CameraWorkflowTests(unittest.TestCase):
                 return image
 
             keys = ([255, 255, 255, ord("s")] + [255] * 10
-                    + [255, 255, 255, ord("1"), ord("q")])
+                    + [255, 255, 255, ord("1"), ord("q"), ord("q")])
             with patch.object(main, "get_identifier"), \
                  patch.object(main, "open_database", side_effect=lambda: open_database(path)), \
                  patch.object(main, "open_camera", return_value=device), \
-                 patch.object(main, "detect_card", side_effect=[corners] * 2 + [None] * 10 + [corners] * 3), \
+                 patch.object(main, "detect_card", side_effect=[corners] * 2 + [None] * 10 + [corners] * 4), \
                  patch.object(main, "save_capture", return_value=Path("capture.png")), \
                  patch.object(main, "identify", return_value=[("one", 0.6)]) as identify, \
                  patch.object(main, "reference_details", return_value=details), \
@@ -236,7 +236,7 @@ class CameraWorkflowTests(unittest.TestCase):
                  patch.object(main.config, "PROCESS_FPS", 1000000000), \
                  patch.object(main.cv2, "imshow"), \
                  patch.object(main.cv2, "waitKey", side_effect=[
-                     255, 255, ord("4"), 255, ord("n"), 255, ord("1"), ord("q")
+                     255, 255, ord("4"), 255, ord("n"), 255, ord("1"), ord("q"), ord("q")
                  ]), \
                  patch.object(main.cv2, "getWindowProperty", return_value=1), \
                  patch.object(main.cv2, "destroyAllWindows"):
@@ -435,7 +435,7 @@ class CameraWorkflowTests(unittest.TestCase):
             camera.read.return_value = (True, frame.copy())
             tracker = MagicMock()
             tracker.captured = True
-            tracker.update.side_effect = [True, False]
+            tracker.update.side_effect = [True, False, False]
             details = {
                 card_id: {"name": card_id, "set_code": "tst", "set_name": "Test",
                           "collector_number": "1", "normal_urls": []}
@@ -454,7 +454,7 @@ class CameraWorkflowTests(unittest.TestCase):
                  patch.object(main, "draw_frame", return_value=frame), \
                  patch.object(main.config, "PROCESS_FPS", 1000000000), \
                  patch.object(main.cv2, "imshow"), \
-                 patch.object(main.cv2, "waitKey", side_effect=[255, 255, ord("2"), ord("q")]), \
+                 patch.object(main.cv2, "waitKey", side_effect=[255, 255, ord("2"), ord("q"), ord("q")]), \
                  patch.object(main.cv2, "getWindowProperty", return_value=1), \
                  patch.object(main.cv2, "destroyAllWindows"):
                 main.run()

@@ -69,7 +69,8 @@ def checked_download_url(url):
     return url
 
 
-def download_update(update, directory):
+def download_update(update, directory, progress=lambda done: None):
+    """progress is called with the part that has arrived, 0 to 1."""
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     temporary = None
@@ -99,6 +100,7 @@ def download_update(update, directory):
                                 raise ValueError("The downloaded update is larger than expected.")
                             digest.update(chunk)
                             output.write(chunk)
+                            progress(size / update["size"])
                         if size != update["size"] or digest.hexdigest() != update["digest"]:
                             raise ValueError("The downloaded update failed its integrity check.")
                         break
@@ -111,6 +113,15 @@ def download_update(update, directory):
         if temporary is not None:
             temporary.unlink(missing_ok=True)
         raise
+
+
+def remove_used_installers(directory):
+    """Delete installers this app downloaded for earlier updates (over 100 MB each)."""
+    for path in Path(directory).glob("BoomTownVision-update*.exe"):
+        try:
+            path.unlink()
+        except OSError:  # still closing after the update; next time
+            pass
 
 
 def launch_update(path):
@@ -135,9 +146,9 @@ def launch_update(path):
             cv2.waitKey(100)
 
 
-def update_screen(window, lines, wait=False):
+def update_screen(window, lines, wait=False, title="Software update"):
     canvas = np.full((300, 800, 3), (35, 29, 24), dtype=np.uint8)
-    labels = [("Software update", (20, 15), 30, (255, 255, 255), 0)]
+    labels = [(title, (20, 15), 30, (255, 255, 255), 0)]
     labels.extend(
         (fit_text(line, 20, 760), (20, 70 + index * 36), 20, (225, 225, 225), 0)
         for index, line in enumerate(lines)
@@ -178,7 +189,9 @@ def check_for_updates(window):
         if key not in (ord("y"), ord("Y")):
             return False
         update_screen(window, ["Downloading update; please wait..."])
-        path = download_update(update, config.DATA_DIR / "updates")
+        path = download_update(
+            update, config.DATA_DIR / "updates",
+            lambda done: update_screen(window, [f"Downloading update: {done:.0%}"]))
         try:
             update_screen(window, ["Starting the update; approve Windows' prompt if shown."])
             launch_update(path)

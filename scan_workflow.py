@@ -121,10 +121,11 @@ class ScanWorkflow:
         self._top_candidates_status()
 
     def _top_candidates_status(self):
+        numbers = "1" if len(self.pending) == 1 else f"1-{len(self.pending)}"
         if self.printings:
-            self.status = "Needs confirmation: choose 1-3, press 4 for all printings, or skip"
+            self.status = f"Needs confirmation: choose {numbers}, press 4 for all printings, or skip"
         else:
-            self.status = "Needs confirmation: choose 1, 2, 3 or skip"
+            self.status = f"Needs confirmation: choose {numbers} or skip"
 
     def _clear_confirmation(self):
         self.pending = []
@@ -133,10 +134,7 @@ class ScanWorkflow:
         self.browsing_printings = False
 
     def _log(self, card_id, hold_present, sent_candidates=None):
-        if self.game == "riftbound":  # recorded only as a finish the card really comes in
-            options = self.finish_options(card_id)
-            if self.finish not in options:
-                self.finish = options[0]
+        self.finish = self._real_finish(card_id)
         scan = add_scan(self.connection, card_id, self.finish, self.game)
         self.history.append((scan, self.details[card_id]))
         # A card the user picked is certain; send it alone at full score.
@@ -144,8 +142,9 @@ class ScanWorkflow:
         self.hold_scan = scan if hold_present else None
         self._clear_confirmation()
         card = self.details[card_id]
+        name = card["name"] if len(card["name"]) <= 36 else card["name"][:33] + "..."  # keeps the rest in view
         self.status = (
-            f"Added: {card['name']} {card['set_code'].upper()} "
+            f"Added: {name} {card['set_code'].upper()} "
             f"#{card['collector_number']} ({finish_label(self.finish)})"
         )
         self.flash_until = time.monotonic() + config.CONFIRMATION_FLASH_SECONDS
@@ -194,6 +193,16 @@ class ScanWorkflow:
         self.status = ("Foil mode off - scans are non-foil" if finish == "nonfoil"
                        else f"Foil mode: every scan is {finish_label(finish)}")
         print(self.status, flush=True)
+
+    def _real_finish(self, card_id):
+        """The finish to record. Riftbound: always one the card comes in. Magic: a printing that isn't made in
+        non-foil is recorded as its first foil; a foil type that was chosen is kept."""
+        row = self.connection.execute(
+            "SELECT finishes, promo_types FROM reference_cards WHERE scryfall_id=?", (card_id,)).fetchone()
+        made = printing_finishes(*row) if row else []
+        if made and self.finish not in made and (self.game == "riftbound" or self.finish == "nonfoil"):
+            return made[0]
+        return self.finish
 
     def finish_options(self, card_id):
         """Finishes this printing comes in; plain foil/non-foil when the data has fewer than two."""
@@ -257,7 +266,12 @@ class ScanWorkflow:
             self.status = "Nothing to undo"
             return
         scan, card = self.history[-1]
-        undo_scan(self.connection, scan)
+        try:
+            undo_scan(self.connection, scan)
+        except RuntimeError as error:  # changed from outside, e.g. by a second scanner window
+            self.status = str(error)
+            print(self.status, flush=True)
+            return
         self.history.pop()
         if self.hold_scan == scan:
             self.hold_scan = None

@@ -315,7 +315,7 @@ class Sender:
                         send_due(connection, conf, log=self.log)
                     except AuthError as error:
                         self.refused = True
-                        self.log(f"Inventory: {error} Sending paused; reconnect with --connect-inventory.",
+                        self.log(f"Inventory: {error} Sending paused; press I in the scanner to reconnect.",
                                  flush=True)
                         return
                     self.stop_event.wait(POLL_SECONDS)
@@ -375,7 +375,7 @@ def retry_failed(connection):
     ensure_schema(connection)
     with connection:
         return connection.execute(
-            "UPDATE inventory_outbox SET state='pending', send_after=0 WHERE state='failed'"
+            "UPDATE inventory_outbox SET state='pending', send_after=0, attempts=0 WHERE state='failed'"
         ).rowcount
 
 
@@ -392,8 +392,11 @@ def status_lines(connection):
     lines.append("  sent {sent}, waiting {pending}, failed {failed}".format(
         sent=counts.get("sent", 0), pending=counts.get("pending", 0) + counts.get("sending", 0),
         failed=counts.get("failed", 0)))
-    for history_id, error in connection.execute(
-        "SELECT history_id, last_error FROM inventory_outbox WHERE state='failed' ORDER BY history_id DESC LIMIT 5"
+    for history_id, error, name, set_code, number in connection.execute(
+        "SELECT o.history_id, o.last_error, r.name, r.set_code, r.collector_number FROM inventory_outbox o "
+        "LEFT JOIN scan_history h ON h.id=o.history_id LEFT JOIN reference_cards r ON r.scryfall_id=h.scryfall_id "
+        "WHERE o.state='failed' ORDER BY o.history_id DESC LIMIT 5"
     ):
-        lines.append(f"  failed scan {history_id}: {error}")
+        card = f"{name} ({set_code.upper()} #{number})" if name else history_id
+        lines.append(f"  failed scan {card}: {error}")
     return lines

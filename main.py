@@ -48,6 +48,8 @@ def save_capture(image):
 
 
 WINDOW = "BOOM TOWN VISION - Card Scanner"
+CLOSE_AGAIN = "Press Q again to close the scanner, or carry on"
+CLOSE_AGAIN_SECONDS = 5
 
 
 def make_tracker(scan_mode, armed=True):
@@ -72,6 +74,17 @@ def draw_game_switch(display, game):
     return labels
 
 
+def choice_keys(count):
+    return "1/Enter" if count == 1 else f"1-{count}/Enter"
+
+
+def same_card_status(in_view, history):
+    """A is only offered when it would add the card in view: a skipped one was never added."""
+    if history and history[-1][0].scryfall_id == in_view:
+        return "Same card as before - press A to add one more copy"
+    return "Same card as before, nothing added - take it away to scan it again"
+
+
 def draw_frame(frame, corners, workflow, previews, scan_mode="normal", inventory_label=None,
                sound_on=True):
     width = 800
@@ -93,17 +106,19 @@ def draw_frame(frame, corners, workflow, previews, scan_mode="normal", inventory
     # Foil finishes in gold so a wrong finish stands out before the scan is logged.
     finish_color = (255, 255, 255) if workflow.finish == "nonfoil" else (80, 215, 255)
     if workflow.pending:
+        keys = choice_keys(len(workflow.displayed_candidates))
         if workflow.browsing_printings:
-            controls = f"1-3: choose | P/N: pages | 4/Esc: back | S: skip | F: foil | G: foil type | U: undo | M: menu | Q: quit"
+            controls = f"{keys}: choose | P/N: pages | 4/Esc: back | S: skip | F: foil | G: foil type | U: undo | M: menu | Q: quit"
         elif workflow.printings:
-            controls = f"1-3/Enter: choose | 4: all printings | S: skip | F: foil | G: foil type | U: undo | M: menu | Q: quit"
+            controls = f"{keys}: choose | 4: all printings | S: skip | F: foil | G: foil type | U: undo | M: menu | Q: quit"
         else:
-            controls = f"1-3/Enter: choose | S: skip | F: foil | G: foil type | U: undo | M: menu | Q: quit"
+            controls = f"{keys}: choose | S: skip | F: foil | G: foil type | U: undo | M: menu | Q: quit"
     else:
         sound = "V: mute" if sound_on else "V: unmute"
         controls = f"T: mode | F: foil | G: foil type | A: +1 copy | U: undo | M: menu | I: settings | K: camera | {sound} | B: update | Q: quit"
         if scan_mode != "normal":
-            controls = f"Space: scan | {controls}"
+            controls = f"Space: scan | {controls}".replace("G: foil type", "G: type").replace("+1 copy", "+1").replace(
+                "I: settings", "I: set up")
     labels = [
         (status, (12, 5), 22, color, 2),
         (fit_text(controls, 16, width - 24), (12, 32), 16, (255, 255, 255), 2),
@@ -195,6 +210,7 @@ def run():
         waiting_keys = []  # pressed while a card was being read
         frame = shown = None
         quit_asked = False
+        closing_asked = None  # (when Q or Esc was pressed once, what the status said before)
         label_updated = float("-inf")
         last_processed = float("-inf")
         foil_counts = None
@@ -228,12 +244,13 @@ def run():
             nonlocal quit_asked
             cv2.imshow(WINDOW, draw_frame(frame, shown, workflow, [], scan_mode, inventory_label, sound_on))
             pressed = cv2.waitKey(1) & 0xFF
-            if pressed in (ord("q"), ord("Q"), 27) or cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
+            if cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
                 quit_asked = True
             elif pressed in (ord("u"), ord("U")):  # these two mean the last card, not the one being read
                 workflow.undo()
             elif pressed in (ord("a"), ord("A")):
-                workflow.add_copy()
+                if workflow.add_copy() and sound_on:
+                    sounds.play("added")
             elif pressed != 255 and chr(pressed) not in "0123456789\rsS":  # nothing to choose from yet
                 waiting_keys.append(pressed)
 
@@ -320,9 +337,12 @@ def run():
                                 second = hold.sharpest(corners, started + 0.01)
                                 if second is not None and same_picture(crop, flatten_card(*second)):
                                     workflow.status = "Looking again..."
-                                    matches, trace, crop = better(
-                                        (matches, trace, crop),
-                                        while_running(lambda: read_card(*second, workflow, scan_mode), keep_alive))
+                                    try:
+                                        matches, trace, crop = better(
+                                            (matches, trace, crop),
+                                            while_running(lambda: read_card(*second, workflow, scan_mode), keep_alive))
+                                    except (RuntimeError, ValueError, cv2.error) as error:
+                                        print(f"Second look failed: {error}", file=sys.stderr, flush=True)
                             if quit_asked:
                                 break
                             details = reference_details(
@@ -344,11 +364,13 @@ def run():
                                     and (matches[0][0] == in_view or not sure_enough(matches)
                                          and in_view in [card_id for card_id, _ in matches[:3]])):
                                 # Glare can make one card look like a new one. It is never added twice.
-                                workflow.status = "Same card as before - press A to add one more copy"
+                                workflow.status = same_card_status(in_view, workflow.history)
                                 print(workflow.status, flush=True)
                                 continue
-                            path = save_capture(crop)
-                            print(f"Saved: {path}", flush=True)
+                            try:
+                                print(f"Saved: {save_capture(crop)}", flush=True)
+                            except (OSError, cv2.error) as error:  # the picture is extra; the card still counts
+                                print(f"Picture not saved: {error}", file=sys.stderr, flush=True)
                             for card_id, score in matches[:3]:
                                 card = details[card_id]
                                 print(
@@ -387,7 +409,16 @@ def run():
                     previews = load_candidate_previews(frame, shown, workflow, scan_mode)
                     continue
                 if key in (ord("q"), ord("Q"), 27):
-                    break
+                    # Q is right above A (one more copy), and closing ends what U can undo: ask once.
+                    if closing_asked or not (workflow.pending or workflow.history):
+                        break
+                    closing_asked = (time.time(), workflow.status)
+                    workflow.status = CLOSE_AGAIN
+                    continue
+                if closing_asked and (key != 255 or time.time() - closing_asked[0] > CLOSE_AGAIN_SECONDS):
+                    if workflow.status == CLOSE_AGAIN:
+                        workflow.status = closing_asked[1]
+                    closing_asked = None
                 if key in (ord("t"), ord("T")):
                     if workflow.pending:
                         workflow.status = "Choose or skip the current match before changing mode"

@@ -1,14 +1,22 @@
 """Paginated collection and scan-history views for the scanner window."""
 
+from datetime import datetime
+
 import cv2
 import numpy as np
 
+import games
 from collection import collection_rows, scan_history_rows
 from finishes import label as finish_label
 from ui_text import draw_text, fit_text
 
 
 PAGE_SIZE = 7
+
+
+def local_time(value):
+    """A stored moment (UTC) as this computer's clock shows it."""
+    return datetime.fromisoformat(value).astimezone().strftime("%Y-%m-%d %I:%M %p")
 
 
 class CollectionMenu:
@@ -62,14 +70,15 @@ class CollectionMenu:
             labels.append((empty, (20, 120), 22, (255, 255, 255), 0))
         for index, row in enumerate(self.rows):
             y = 110 + index * 62
-            _, _, name, code, set_name, number, finish, value = row[:8]
+            game, _, name, code, set_name, number, finish, value = row[:8]
             labels.append((fit_text(name, 22, 750), (20, y), 22, (255, 255, 255), 0))
             if self.view == "collection":
                 description = f"{set_name} ({code.upper()} #{number})  |  {finish_label(finish)}  |  Quantity: {value}"
             else:
-                date = value[:19].replace("T", " ")
                 status = "UNDONE" if row[8] else "added"
-                description = f"{date} UTC  |  {code.upper()} #{number}  |  {finish_label(finish)}  |  {status}"
+                description = f"{local_time(value)}  |  {code.upper()} #{number}  |  {finish_label(finish)}  |  {status}"
+            if game != "magic":
+                description = f"{games.label(game)}  |  {description}"
             labels.append((fit_text(description, 18, 750), (20, y + 26), 18, (200, 200, 200), 0))
         if self.view == "history":
             labels.append(

@@ -167,7 +167,7 @@ class CameraLoopTests(unittest.TestCase):
             path = database(directory, "one", "two")
             frames = [picture(1)] * 6 + [picture(2)] * 8
             rows, identify, _, beeps = self.run_scanner(
-                path, frames, [[("one", 0.99)], [("two", 0.99)]], [255] * 15 + [ord("q")])
+                path, frames, [[("one", 0.99)], [("two", 0.99)]], [255] * 15 + [ord("q")] * 2)
         self.assertEqual(rows, [("one", 1), ("two", 1)])
         self.assertEqual(identify.call_count, 2)
         self.assertEqual(beeps, ["added", "added"])
@@ -177,7 +177,7 @@ class CameraLoopTests(unittest.TestCase):
             path = database(directory, "one", "two")
             frames = [picture(1)] * 6 + [picture(2)] * 8
             rows, identify, statuses, _ = self.run_scanner(
-                path, frames, [[("one", 0.99)], [("one", 0.99)]], [255] * 15 + [ord("q")])
+                path, frames, [[("one", 0.99)], [("one", 0.99)]], [255] * 15 + [ord("q")] * 2)
         self.assertEqual(rows, [("one", 1)])
         self.assertEqual(identify.call_count, 2)
         self.assertIn("Same card as before - press A to add one more copy", statuses)
@@ -186,7 +186,7 @@ class CameraLoopTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = database(directory, "one", "two")
             rows, identify, _, beeps = self.run_scanner(
-                path, [picture(1)] * 30, [[], [], [("one", 0.99)]], [255] * 29 + [ord("q")])
+                path, [picture(1)] * 30, [[], [], [("one", 0.99)]], [255] * 29 + [ord("q")] * 2)
         self.assertEqual(rows, [("one", 1)])
         self.assertEqual(identify.call_count, 3)
         self.assertEqual(beeps, ["nomatch", "added"])
@@ -196,7 +196,7 @@ class CameraLoopTests(unittest.TestCase):
             path = database(directory, "one", "two")
             frames = [picture(1)] * 6 + [picture(2)] * 8
             rows, _, statuses, _ = self.run_scanner(
-                path, frames, [RuntimeError("Tesseract OCR failed"), [("two", 0.99)]], [255] * 15 + [ord("q")])
+                path, frames, [RuntimeError("Tesseract OCR failed"), [("two", 0.99)]], [255] * 15 + [ord("q")] * 2)
         self.assertEqual(rows, [("two", 1)])
         self.assertIn("Could not read the card: Tesseract OCR failed", statuses)
 
@@ -204,7 +204,7 @@ class CameraLoopTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = database(directory, "one", "two")
             rows, identify, statuses, beeps = self.run_scanner(
-                path, [picture(1)] * 70, [[]] * 20, [255] * 75 + [ord("q")])
+                path, [picture(1)] * 70, [[]] * 20, [255] * 75 + [ord("q")] * 2)
         self.assertEqual(rows, [])
         self.assertEqual(identify.call_count, config.MAX_LOOKS)
         self.assertEqual(beeps, ["nomatch"])
@@ -214,7 +214,7 @@ class CameraLoopTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = database(directory, "one", "two")
             rows, *_ = self.run_scanner(
-                path, [picture(1), None, None] + [picture(1)] * 5, [[("one", 0.99)]], [255] * 6 + [ord("q")])
+                path, [picture(1), None, None] + [picture(1)] * 5, [[("one", 0.99)]], [255] * 6 + [ord("q")] * 2)
         self.assertEqual(rows, [("one", 1)])
 
 

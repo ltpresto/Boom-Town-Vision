@@ -5,6 +5,7 @@ import getpass
 import os
 import sqlite3
 import sys
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -16,6 +17,9 @@ import inventory_sync
 import main as scanner
 import scryfall_import
 from database import open_database
+from updater import remove_used_installers, update_screen
+
+ASK_AGAIN_DAYS = 7  # after No to a newer card list
 
 
 def ensure_reference_data():
@@ -33,6 +37,37 @@ def ensure_reference_data():
         if scryfall_import.main([]) != 0:
             print("Card database update failed; special foils may be missing from F. "
                   "It will be retried next launch.", flush=True)
+
+
+def offer_newer_cards():
+    """Cards released after the list was downloaded can't be recognised, so ask to renew an old one."""
+    age = scryfall_import.reference_age_days()
+    if age is not None and age < config.SCRYFALL_MAX_AGE_DAYS:
+        return
+    with closing(open_database()) as connection:
+        row = connection.execute("SELECT value FROM app_settings WHERE key='card_list_ask_after'").fetchone()
+        if row and time.time() < float(row[0]):
+            return
+
+        def show(lines, wait=False):
+            return update_screen(scanner.WINDOW, lines, wait, title="Newer card list")
+
+        key = show(["Your Magic card list is " + (f"{age:.0f} days old." if age is not None else "of unknown age."),
+                    "Cards released since then can't be recognised.",
+                    "Y: download the newest list (a few minutes)",
+                    f"N/Esc: not now, ask again in {ASK_AGAIN_DAYS} days",
+                    "Your collection is not changed."], wait=True)
+        with connection:
+            connection.execute(
+                "INSERT INTO app_settings (key, value) VALUES ('card_list_ask_after', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (str(time.time() + ASK_AGAIN_DAYS * 86400),))
+    if key in (ord("y"), ord("Y")):
+        show(["Connecting to Scryfall..."])
+        if scryfall_import.main(["--refresh"], progress=lambda text: show([text, "Please keep this window open."])):
+            show(["The newest list could not be downloaded.", "Your present list still works.",
+                  "Press Esc to continue."], wait=True)
+    cv2.destroyAllWindows()
 
 
 def inventory_command(args):
@@ -80,6 +115,8 @@ def main(argv=None):
         return collection.main(["--export", args.export])
     ensure_reference_data()
     if not args.initialize:
+        remove_used_installers(config.DATA_DIR / "updates")
+        offer_newer_cards()
         scanner.run()
     return 0
 
