@@ -5,6 +5,7 @@ from datetime import datetime
 import cv2
 import numpy as np
 
+import conditions
 import games
 from collection import collection_rows, scan_history_rows
 from finishes import label as finish_label
@@ -73,10 +74,11 @@ class CollectionMenu:
             game, _, name, code, set_name, number, finish, value = row[:8]
             labels.append((fit_text(name, 22, 750), (20, y), 22, (255, 255, 255), 0))
             if self.view == "collection":
-                description = f"{set_name} ({code.upper()} #{number})  |  {finish_label(finish)}  |  Quantity: {value}"
+                description = f"{set_name} ({code.upper()} #{number})  |  {finish_label(finish)}  |  Quantity: {value}" + (f" ({row[10]})" if row[10] else "")
             else:
                 status = "UNDONE" if row[8] else "added"
-                description = f"{local_time(value)}  |  {code.upper()} #{number}  |  {finish_label(finish)}  |  {status}"
+                description = (f"{local_time(value)}  |  {code.upper()} #{number}  |  {finish_label(finish)}  |  "
+                               + (f"{conditions.short(row[9])}  |  " if conditions.short(row[9]) else "") + status)
             if game != "magic":
                 description = f"{games.label(game)}  |  {description}"
             labels.append((fit_text(description, 18, 750), (20, y + 26), 18, (200, 200, 200), 0))

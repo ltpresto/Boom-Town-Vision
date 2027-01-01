@@ -81,13 +81,14 @@ _TABLES = {
                 finish TEXT NOT NULL {check},
                 scanned_at TEXT NOT NULL,
                 undone_at TEXT,
+                condition TEXT,
                 FOREIGN KEY (game, scryfall_id)
                     REFERENCES reference_cards (game, scryfall_id)
             )""",
 }
 _COLUMNS = {
     "collection": "game, scryfall_id, finish, quantity, date_first_added, date_last_scanned",
-    "scan_history": "id, game, scryfall_id, finish, scanned_at, undone_at",
+    "scan_history": "id, game, scryfall_id, finish, scanned_at, undone_at, condition",
 }
 
 
@@ -102,6 +103,14 @@ def _upgrade(connection):
         with connection:
             connection.execute(
                 "ALTER TABLE reference_cards ADD COLUMN promo_types TEXT NOT NULL DEFAULT '[]'")
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(scan_history)")}
+    if "condition" not in columns:  # scans from before conditions stay without one
+        try:
+            with connection:
+                connection.execute("ALTER TABLE scan_history ADD COLUMN condition TEXT")
+        except sqlite3.OperationalError as error:
+            if "duplicate column" not in str(error):  # another window may have just added it
+                raise
     stale = [
         table for table in _TABLES
         if _FINISH_CHECK not in connection.execute(
@@ -159,14 +168,14 @@ def _add_scan(connection, scryfall_id, finish, game):
     return ScanRecord(scryfall_id, finish, now, previous[0] if previous else None, game)
 
 
-def add_scan(connection, scryfall_id, finish="nonfoil", game="magic"):
+def add_scan(connection, scryfall_id, finish="nonfoil", game="magic", condition=None):
     with connection:
         connection.execute("BEGIN IMMEDIATE")
         scan = _add_scan(connection, scryfall_id, finish, game)
         cursor = connection.execute(
-            "INSERT INTO scan_history (game, scryfall_id, finish, scanned_at) "
-            "VALUES (?, ?, ?, ?)",
-            (game, scryfall_id, finish, scan.scanned_at),
+            "INSERT INTO scan_history (game, scryfall_id, finish, scanned_at, condition) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (game, scryfall_id, finish, scan.scanned_at, condition),
         )
         return replace(scan, history_id=cursor.lastrowid)
 
@@ -209,6 +218,24 @@ def undo_scan(connection, scan):
         )
         if cursor.rowcount != 1:
             raise RuntimeError("Cannot undo: the scan history entry has changed.")
+
+
+def set_scan_condition(connection, scan, condition):
+    with connection:
+        connection.execute("UPDATE scan_history SET condition=? WHERE id=?", (condition, scan.history_id))
+
+
+def scan_condition(connection, scan):
+    row = connection.execute("SELECT condition FROM scan_history WHERE id=?", (scan.history_id,)).fetchone()
+    return row[0] if row else None
+
+
+def unanswered_scan(connection, marker):
+    """The scan whose condition was still being asked when the scanner closed, or None."""
+    row = connection.execute(
+        "SELECT scryfall_id, finish, scanned_at, game, id FROM scan_history "
+        "WHERE condition=? AND undone_at IS NULL ORDER BY id DESC LIMIT 1", (marker,)).fetchone()
+    return ScanRecord(row[0], row[1], row[2], None, row[3], row[4]) if row else None
 
 
 def change_scan_finish(connection, scan, finish):

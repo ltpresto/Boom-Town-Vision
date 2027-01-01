@@ -14,6 +14,7 @@ import uuid
 from contextlib import closing
 
 import requests
+from urllib3.exceptions import NewConnectionError
 
 import config
 from database import open_database
@@ -23,6 +24,7 @@ SCANS_PATH = "/scanner/scans"
 SETTING_KEYS = ("inventory_url", "inventory_token", "inventory_ca_file")
 POLL_SECONDS = 2.0
 MAX_BACKOFF_SECONDS = 300.0
+HELD = 1e12  # send_after of a scan whose condition is still being asked
 
 
 def ensure_schema(connection):
@@ -38,18 +40,23 @@ def ensure_schema(connection):
             send_after REAL NOT NULL,
             attempts INTEGER NOT NULL DEFAULT 0,
             last_error TEXT,
-            result TEXT
+            result TEXT,
+            condition TEXT,
+            uncertain INTEGER NOT NULL DEFAULT 0
         )
         """
     )
     columns = {row[1] for row in connection.execute("PRAGMA table_info(inventory_outbox)")}
-    if "game" not in columns:  # made before Riftbound: everything queued so far is Magic
-        try:
-            with connection:
-                connection.execute("ALTER TABLE inventory_outbox ADD COLUMN game TEXT NOT NULL DEFAULT 'magic'")
-        except sqlite3.OperationalError as error:
-            if "duplicate column" not in str(error):  # the sending thread may have just added it
-                raise
+    # Scans queued by an older version: all Magic, and without a condition, which the inventory counts as near mint.
+    for name, kind in (("game", "TEXT NOT NULL DEFAULT 'magic'"), ("condition", "TEXT"),
+                       ("uncertain", "INTEGER NOT NULL DEFAULT 0")):
+        if name not in columns:
+            try:
+                with connection:
+                    connection.execute(f"ALTER TABLE inventory_outbox ADD COLUMN {name} {kind}")
+            except sqlite3.OperationalError as error:
+                if "duplicate column" not in str(error):  # the sending thread may have just added it
+                    raise
 
 
 # How the inventory calls each game's card id.
@@ -122,8 +129,8 @@ def install_id(connection):
 
 # ------------------------------------------------------------------ queue (main thread)
 
-def enqueue(connection, scan, candidates, delay=None):
-    """Queue a logged scan. candidates: [(card id, score), ...], best first."""
+def enqueue(connection, scan, candidates, delay=None, condition=None, held=False):
+    """Queue a logged scan. candidates: [(card id, score), ...], best first. held: wait for set_condition."""
     if settings(connection) is None or scan.history_id is None or not auto_add_enabled(connection):
         return False
     ensure_schema(connection)
@@ -132,19 +139,32 @@ def enqueue(connection, scan, candidates, delay=None):
     payload = json.dumps([[card_id, round(float(score), 4)] for card_id, score in candidates])
     with connection:
         connection.execute(
-            "INSERT INTO inventory_outbox (history_id, idempotency_key, candidates, finish, send_after, game) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (scan.history_id, key, payload, scan.finish, time.time() + delay, scan.game),
+            "INSERT INTO inventory_outbox (history_id, idempotency_key, candidates, finish, send_after, game, condition) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (scan.history_id, key, payload, scan.finish, HELD if held else time.time() + delay, scan.game,
+             condition),
         )
     return True
 
 
 def _state(connection, history_id):
+    """A waiting scan that got no clear answer counts as sent: the inventory may have it, and keeps its first version."""
     ensure_schema(connection)
     row = connection.execute(
-        "SELECT state FROM inventory_outbox WHERE history_id=?", (history_id,)
+        "SELECT state, uncertain FROM inventory_outbox WHERE history_id=?", (history_id,)
     ).fetchone()
-    return row[0] if row else None
+    if row is None:
+        return None
+    return "sending" if row[1] and row[0] == "pending" else row[0]
+
+
+def hold(connection, history_id):
+    """Keep a queued scan back while its condition is asked again. Returns the row's state like change_finish."""
+    ensure_schema(connection)
+    with connection:
+        connection.execute("UPDATE inventory_outbox SET send_after=? "
+                           "WHERE history_id=? AND state='pending' AND NOT uncertain", (HELD, history_id))
+    return _state(connection, history_id)
 
 
 def change_finish(connection, history_id, finish, delay=None):
@@ -154,9 +174,22 @@ def change_finish(connection, history_id, finish, delay=None):
     ensure_schema(connection)
     with connection:
         connection.execute(
-            "UPDATE inventory_outbox SET finish=?, send_after=? WHERE history_id=? AND state='pending'",
-            (finish, time.time() + delay, history_id),
+            "UPDATE inventory_outbox SET finish=?, send_after=CASE WHEN send_after>=? THEN send_after ELSE ? END "
+            "WHERE history_id=? AND state='pending' AND NOT uncertain",
+            (finish, HELD, time.time() + delay, history_id),
         )
+    return _state(connection, history_id)
+
+
+def set_condition(connection, history_id, condition, delay=None):
+    """Set a queued scan's condition and let it go. Returns the row's state like change_finish."""
+    delay = config.INVENTORY_SEND_DELAY_SECONDS if delay is None else delay
+    ensure_schema(connection)
+    with connection:
+        connection.execute(
+            "UPDATE inventory_outbox SET condition=?, send_after=? "
+            "WHERE history_id=? AND state='pending' AND NOT uncertain",
+            (condition, time.time() + delay, history_id))
     return _state(connection, history_id)
 
 
@@ -166,7 +199,7 @@ def cancel(connection, history_id):
     if state == "pending":
         with connection:
             cursor = connection.execute(
-                "DELETE FROM inventory_outbox WHERE history_id=? AND state='pending'", (history_id,)
+                "DELETE FROM inventory_outbox WHERE history_id=? AND state='pending' AND NOT uncertain", (history_id,)
             )
         if cursor.rowcount == 1:
             return "pending"
@@ -180,17 +213,31 @@ class PermanentError(Exception):
     """The server rejected this scan; retrying unchanged will not help."""
 
 
+class NoAnswer(ConnectionError):
+    """The scan may have arrived: the connection broke, or something in between gave up, after it was sent."""
+
+
+def _never_left(error):
+    """Whether a failed request certainly didn't reach the server."""
+    reason = getattr(error.args[0], "reason", None) if error.args else None
+    return (isinstance(error, (requests.exceptions.ConnectTimeout, requests.exceptions.SSLError,
+                               requests.exceptions.ProxyError))
+            or isinstance(reason, NewConnectionError))
+
+
 class AuthError(Exception):
     """The token was refused; stop sending until reconnected."""
 
 
-def post_scan(conf, key, candidates, finish, session=requests, game="magic"):
+def post_scan(conf, key, candidates, finish, session=requests, game="magic", condition=None):
     body = {
         "idempotency_key": key,
         "game_slug": game,
         "finish_code": finish,
         "candidates": [{CARD_ID_KEYS[game]: card_id, "score": score} for card_id, score in candidates],
     }
+    if condition:
+        body["condition_code"] = condition
     try:
         response = session.post(
             conf["url"].rstrip("/") + SCANS_PATH, json=body, timeout=(10, 30),
@@ -198,7 +245,7 @@ def post_scan(conf, key, candidates, finish, session=requests, game="magic"):
             verify=conf.get("ca_file") or True,
         )
     except requests.RequestException as error:
-        raise ConnectionError(str(error)) from error
+        raise (ConnectionError if _never_left(error) else NoAnswer)(str(error)) from error
     if response.status_code in (200, 201):
         return response.json()
     if response.status_code in (401, 403):
@@ -206,7 +253,7 @@ def post_scan(conf, key, candidates, finish, session=requests, game="magic"):
     # Too early, too slow or too many at once: the scan itself is fine, so it waits and is sent again.
     if 400 <= response.status_code < 500 and response.status_code not in (408, 425, 429):
         raise PermanentError(f"HTTP {response.status_code}: {response.text[:300]}")
-    raise ConnectionError(f"HTTP {response.status_code}")
+    raise (NoAnswer if response.status_code in (500, 502, 504) else ConnectionError)(f"HTTP {response.status_code}")
 
 
 def send_due(connection, conf, now=None, session=requests, log=print):
@@ -215,21 +262,21 @@ def send_due(connection, conf, now=None, session=requests, log=print):
     now = time.time() if now is None else now
     sent = 0
     rows = connection.execute(
-        "SELECT history_id, idempotency_key, candidates, finish, attempts, game FROM inventory_outbox "
+        "SELECT history_id, idempotency_key, candidates, finish, attempts, game, condition FROM inventory_outbox "
         "WHERE state='pending' AND send_after<=? ORDER BY history_id",
         (now,),
     ).fetchall()
-    for history_id, key, candidates, finish, attempts, game in rows:
+    for history_id, key, candidates, finish, attempts, game, condition in rows:
         with connection:
             claimed = connection.execute(
                 "UPDATE inventory_outbox SET state='sending' "
-                "WHERE history_id=? AND state='pending' AND finish=?",
-                (history_id, finish),
+                "WHERE history_id=? AND state='pending' AND finish=? AND condition IS ? AND send_after<=?",
+                (history_id, finish, condition, now),
             ).rowcount
         if not claimed:
             continue  # cancelled or changed since read; pick it up next round
         try:
-            result = post_scan(conf, key, json.loads(candidates), finish, session, game)
+            result = post_scan(conf, key, json.loads(candidates), finish, session, game, condition)
         except AuthError:
             with connection:
                 connection.execute(
@@ -239,7 +286,7 @@ def send_due(connection, conf, now=None, session=requests, log=print):
         except PermanentError as error:
             with connection:
                 connection.execute(
-                    "UPDATE inventory_outbox SET state='failed', attempts=attempts+1, last_error=? "
+                    "UPDATE inventory_outbox SET state='failed', uncertain=0, attempts=attempts+1, last_error=? "
                     "WHERE history_id=?",
                     (str(error), history_id),
                 )
@@ -250,8 +297,8 @@ def send_due(connection, conf, now=None, session=requests, log=print):
             with connection:
                 connection.execute(
                     "UPDATE inventory_outbox SET state='pending', attempts=attempts+1, last_error=?, "
-                    "send_after=? WHERE history_id=?",
-                    (str(error), now + backoff, history_id),
+                    "send_after=?, uncertain=max(uncertain, ?) WHERE history_id=?",
+                    (str(error), now + backoff, isinstance(error, (NoAnswer, ValueError)), history_id),
                 )
             log(f"Inventory: could not reach the server ({error}); will retry.", flush=True)
             break  # the server is unreachable; don't hammer it with the rest
@@ -294,7 +341,7 @@ class Sender:
                 return False
             ensure_schema(connection)
             with connection:  # a crash mid-send leaves 'sending'; the same key makes a resend safe
-                connection.execute("UPDATE inventory_outbox SET state='pending' WHERE state='sending'")
+                connection.execute("UPDATE inventory_outbox SET state='pending', uncertain=1 WHERE state='sending'")
         self.thread = threading.Thread(target=self._run, name="inventory-sync", daemon=True)
         self.thread.start()
         return True

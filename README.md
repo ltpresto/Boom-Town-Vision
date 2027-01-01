@@ -58,7 +58,8 @@ To export the installed collection or refresh its references from PowerShell:
 ```
 
 These commands assume the default install location; an upgrade may retain its
-previous install folder. Export requires a new filename. The settings described
+previous install folder. Export requires a new filename. Its `conditions` column counts the copies
+per condition, such as `3 NM, 1 LP`; copies scanned before version 1.7.0 have none. The settings described
 below are editable when running from source;
 changes require rebuilding the installer to apply to the installed app.
 
@@ -126,9 +127,14 @@ logs scans to a local collection after an automatic or manual match.
   of the same foil. 1-9 choose, P/N change pages, 0 turns it off. The status bar
   shows the active type. The first launch after updating re-imports the card
   database once to load each printing's special foils.
+- **C**: the condition (Near Mint, Lightly Played, Moderately Played, Heavily Played, Damaged; the same
+  names as Card Inventory). Either every new card gets the chosen one, or **Ask for each card** shows a
+  pop-up after each scan: **1-5** choose, **U** undoes the card. Scanning waits while it asks, and the scan is
+  only sent once it is answered; if the scanner closes first, it asks again at the next start. **C**, then
+  **L** changes the last card until it is sent. The choice is remembered and starts as Near Mint.
 - **R**: switch between Magic and Riftbound (see below). The switch at the top right shows the
   chosen game, and it is remembered.
-- **A**: add one more copy of the last scanned card, with the same finish. For a
+- **A**: add one more copy of the last scanned card, with the same finish and condition (with **Ask for each card** it asks again). For a
   playset, scan one and press **A** three times. **U** takes them back one by one.
 - **U**: undo the last scan in this scanner session.
 - **V**: mute or unmute the scan beeps: one high beep when a card is added, two
@@ -397,7 +403,7 @@ under **Review scans**.
 
 Each scan is sent `INVENTORY_SEND_DELAY_SECONDS` (default 30) after it is logged
 or after its foil toggle. Within that window, **F** and **U** change or cancel it
-before it leaves. After it has been sent, the scanner says so; change or remove
+before it leaves, and so does **C**, then **L**. After it has been sent, or when it was sent but no answer came back, the scanner says so; change or remove
 the card in Card Inventory. If the server can't be reached, scans wait and retry
 using the same key, so a card is never added twice. A card whose set isn't in
 the inventory's catalog is rejected: import the set there, then run

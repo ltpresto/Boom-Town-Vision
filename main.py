@@ -10,6 +10,7 @@ from uuid import uuid4
 import cv2
 import numpy as np
 
+import conditions
 import config
 from camera import (
     SCAN_MODES, choose_camera, open_camera, save_scan_mode, saved_camera_index,
@@ -17,7 +18,7 @@ from camera import (
 )
 from collection_menu import CollectionMenu, show_menu
 from confirmation import draw_candidates, load_previews
-from database import open_database
+from database import open_database, scan_condition
 from finishes import label as finish_label, special_counts
 from foil_menu import choose_foil_mode
 import feedback
@@ -32,7 +33,7 @@ from detection import detect_card, detect_edges, expanded_card_corners, flatten_
 from magic_identifier import get_identifier, identify
 from printing_identifier import reference_details
 from reading import HoldFrames, OutlineView, better, sure_enough, while_running
-from scan_workflow import ScanWorkflow
+from scan_workflow import ScanWorkflow, described
 from tracker import BinderTracker, SteadyTracker, art_hash
 from ui_text import draw_text, fit_text, load_font
 from updater import check_for_updates
@@ -103,9 +104,13 @@ def draw_frame(frame, corners, workflow, previews, scan_mode="normal", inventory
     finish = f"Finish: {finish_label(workflow.finish)}"
     if workflow.foil_mode != "nonfoil":
         finish += f"   (G foil mode: {finish_label(workflow.foil_mode)})"
+    finish += "   Condition: " + (conditions.ASK_LABEL.lower() if workflow.condition == conditions.ASK
+                                  else conditions.label(workflow.condition))
     # Foil finishes in gold so a wrong finish stands out before the scan is logged.
     finish_color = (255, 255, 255) if workflow.finish == "nonfoil" else (80, 215, 255)
-    if workflow.pending:
+    if workflow.asking:
+        controls = f"1-{len(conditions.CODES)}: condition | F: foil | U: undo | Q: quit"
+    elif workflow.pending:
         keys = choice_keys(len(workflow.displayed_candidates))
         if workflow.browsing_printings:
             controls = f"{keys}: choose | P/N: pages | 4/Esc: back | S: skip | F: foil | G: foil type | U: undo | M: menu | Q: quit"
@@ -114,11 +119,10 @@ def draw_frame(frame, corners, workflow, previews, scan_mode="normal", inventory
         else:
             controls = f"{keys}: choose | S: skip | F: foil | G: foil type | U: undo | M: menu | Q: quit"
     else:
-        sound = "V: mute" if sound_on else "V: unmute"
-        controls = f"T: mode | F: foil | G: foil type | A: +1 copy | U: undo | M: menu | I: settings | K: camera | {sound} | B: update | Q: quit"
+        sound = "V: mute" if sound_on else "V: sound"
+        controls = f"T: mode | F: foil | G: type | C: condition | A: +1 | U: undo | M: menu | I: set up | K: camera | {sound} | B: update | Q: quit"
         if scan_mode != "normal":
-            controls = f"Space: scan | {controls}".replace("G: foil type", "G: type").replace("+1 copy", "+1").replace(
-                "I: settings", "I: set up")
+            controls = f"Space | {controls}".replace("condition", "cond.").replace("camera", "cam.").replace("update", "upd.")
     labels = [
         (status, (12, 5), 22, color, 2),
         (fit_text(controls, 16, width - 24), (12, 32), 16, (255, 255, 255), 2),
@@ -134,6 +138,8 @@ def draw_frame(frame, corners, workflow, previews, scan_mode="normal", inventory
         session = f"This session: {added} card{'s' if added != 1 else ''}"
         x = width - 12 - round(load_font(16).getlength(session))
         labels.append((session, (x, height - 26), 16, (255, 255, 255), 2))
+    if workflow.asking:
+        labels += conditions.draw_question(display, workflow.history[-1][1]["name"])
     display = draw_text(display, labels)
     if workflow.pending:
         panel = draw_candidates(workflow.displayed_candidates, workflow.details, previews, width)
@@ -202,6 +208,7 @@ def run():
         sound_on = sounds.enabled(connection)
         if scan_mode == "binder_manual":
             workflow.status = "Center a card and press Space"
+        workflow.resume_question()
         corners = None
         previews = []
         hold = HoldFrames()
@@ -249,7 +256,9 @@ def run():
             elif pressed in (ord("u"), ord("U")):  # these two mean the last card, not the one being read
                 workflow.undo()
             elif pressed in (ord("a"), ord("A")):
-                if workflow.add_copy() and sound_on:
+                if workflow.condition == conditions.ASK:  # its question would get in the way of this card
+                    workflow.status = "Reading a card - press A after it"
+                elif workflow.add_copy() and sound_on:
                     sounds.play("added")
             elif pressed != 255 and chr(pressed) not in "0123456789\rsS":  # nothing to choose from yet
                 waiting_keys.append(pressed)
@@ -298,9 +307,9 @@ def run():
                     was_holding = tracker.holding
                     if scan_mode != "normal":
                         triggered = tracker.update(
-                            corners, frame.shape, now, frame, allow_capture=not workflow.pending
+                            corners, frame.shape, now, frame, allow_capture=not workflow.busy
                         )
-                    elif workflow.pending:
+                    elif workflow.busy:
                         triggered = False
                         if corners is None or tracker.captured:
                             tracker.update(corners, frame.shape, now, frame, allow_capture=False)
@@ -309,9 +318,9 @@ def run():
                     if was_holding and not tracker.holding:
                         workflow.release_hold()
                         in_view = None
-                        if not workflow.pending:
+                        if not workflow.busy:
                             workflow.status = "Show a card to the camera"
-                    if not workflow.pending:
+                    if not workflow.busy:
                         if triggered:
                             on_top = scan_mode == "normal" and tracker.on_top
                             if on_top:
@@ -386,7 +395,7 @@ def run():
                             workflow.attach_feedback(feedback.record(connection, crop, report),
                                                      report["outcome"] == "auto_added")
                             if sound_on:
-                                sounds.play("confirm" if workflow.pending else
+                                sounds.play("confirm" if workflow.busy else
                                             "added" if matches else "nomatch")
                             if not matches:
                                 workflow.status = (
@@ -419,6 +428,13 @@ def run():
                     if workflow.status == CLOSE_AGAIN:
                         workflow.status = closing_asked[1]
                     closing_asked = None
+                if workflow.asking and key not in (255, *b"uUfFvV"):
+                    code = conditions.from_key(key)
+                    if code:
+                        workflow.answer_condition(code)
+                    else:
+                        workflow.status = f"Choose the condition first: 1 to {len(conditions.CODES)}, or U to undo"
+                    continue
                 if key in (ord("t"), ord("T")):
                     if workflow.pending:
                         workflow.status = "Choose or skip the current match before changing mode"
@@ -507,6 +523,19 @@ def run():
                     if chosen is not None:
                         workflow.set_foil_mode(chosen)
                     tracker.reset_steady()
+                elif key in (ord("c"), ord("C")):
+                    if workflow.pending:
+                        workflow.status = "Choose or skip the current match before changing the condition"
+                        continue
+                    last = workflow.history[-1] if workflow.history else None
+                    chosen = conditions.choose(
+                        WINDOW, workflow.condition,
+                        last and described(last[1], last[0].finish, scan_condition(connection, last[0])))
+                    if chosen == "last":
+                        workflow.ask_last_again()
+                    elif chosen is not None:
+                        workflow.set_condition(chosen)
+                    tracker.reset_steady()
                 elif key in (ord("v"), ord("V")):
                     sound_on = not sound_on
                     sounds.set_enabled(connection, sound_on)
@@ -515,7 +544,7 @@ def run():
                         sounds.play("added")
                 elif key in (ord("a"), ord("A")):
                     if workflow.add_copy() and sound_on:
-                        sounds.play("added")
+                        sounds.play("confirm" if workflow.asking else "added")
                 elif key in (ord("u"), ord("U")):
                     workflow.undo()
                 elif key in (ord("s"), ord("S")):

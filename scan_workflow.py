@@ -3,15 +3,28 @@
 import math
 import time
 
+import conditions
 import config
 import feedback
 import inventory_sync
 from finishes import label as finish_label, next_finish, printing_finishes
-from database import add_scan, change_scan_finish, undo_scan
+from database import (
+    add_scan, change_scan_finish, scan_condition, set_scan_condition, unanswered_scan, undo_scan,
+)
 from printing_identifier import reference_details_from_connection
 
 
 PRINTINGS_PER_PAGE = 3
+
+
+def short_name(card):
+    return card["name"] if len(card["name"]) <= 36 else card["name"][:33] + "..."  # keeps the rest in view
+
+
+def described(card, finish, condition):
+    """'Opt DMR #60 (Foil, LP)'"""
+    extra = ", ".join(filter(None, (finish_label(finish), conditions.short(condition))))
+    return f"{short_name(card)} {card['set_code'].upper()} #{card['collector_number']} ({extra})"
 
 
 class ScanWorkflow:
@@ -20,6 +33,8 @@ class ScanWorkflow:
         self.game = "magic"  # chosen with R
         self.foil_mode = "nonfoil"  # chosen with G; every new scan starts with it
         self.finish = self.foil_mode
+        self.condition = conditions.saved(connection)  # chosen with C: one for every card, or conditions.ASK
+        self.asking = False  # the condition of the last scan is being asked
         self.pending = []
         self.printings = []
         self.printings_page = 0
@@ -38,6 +53,55 @@ class ScanWorkflow:
         if report_id is not None and auto_added and self.history:
             self.feedback_by_history[self.history[-1][0].history_id] = report_id
 
+    @property
+    def busy(self):
+        """Whether a question is open; nothing is scanned meanwhile."""
+        return bool(self.pending) or self.asking
+
+    def set_condition(self, setting):
+        """C: the condition of every new scan, or conditions.ASK. Remembered."""
+        conditions.save(self.connection, setting)
+        self.condition = setting
+        self.status = ("Condition: asked for each card" if setting == conditions.ASK
+                       else f"Condition: every card is {conditions.label(setting)}")
+        print(self.status, flush=True)
+
+    def _ask_condition(self):
+        self.asking = True
+        self.status = f"Added: {short_name(self.history[-1][1])} - choose its condition, 1 to {len(conditions.CODES)}"
+
+    def ask_last_again(self):
+        """Ask the last scan's condition once more, to change it."""
+        if not self.history:
+            return
+        scan = self.history[-1][0]
+        if inventory_sync.hold(self.connection, scan.history_id) not in (None, "pending"):
+            self.status = "That card was already sent to inventory; change its condition there"
+            return
+        set_scan_condition(self.connection, scan, conditions.ASK)
+        self._ask_condition()
+
+    def resume_question(self):
+        """Ask again for the scan whose question was open when the scanner closed."""
+        scan = unanswered_scan(self.connection, conditions.ASK)
+        if scan is None:
+            return
+        card = reference_details_from_connection(self.connection, [scan.scryfall_id]).get(scan.scryfall_id)
+        if card is None:
+            return
+        self.history.append((scan, card))
+        self._ask_condition()
+
+    def answer_condition(self, code):
+        scan, card = self.history[-1]
+        self.asking = False
+        set_scan_condition(self.connection, scan, code)
+        self.status = f"Added: {described(card, scan.finish, code)}"
+        if inventory_sync.set_condition(self.connection, scan.history_id, code) not in (None, "pending"):
+            self.status = f"{conditions.label(code)} saved here - already sent to inventory; change it there"
+        self.flash_until = time.monotonic() + config.CONFIRMATION_FLASH_SECONDS
+        print(self.status, flush=True)
+
     def start_hold(self):
         self.hold_scan = None
         self.flash_until = 0.0
@@ -49,7 +113,7 @@ class ScanWorkflow:
             self.finish = self.foil_mode
 
     def process(self, matches, details):
-        if self.pending:
+        if self.busy:
             raise RuntimeError("Resolve the current confirmation before scanning another card.")
         if not matches:
             self.status = "No match - remove card and try again"
@@ -133,22 +197,23 @@ class ScanWorkflow:
         self.printings_page = 0
         self.browsing_printings = False
 
-    def _log(self, card_id, hold_present, sent_candidates=None):
+    def _log(self, card_id, hold_present, sent_candidates=None, condition=None):
+        condition = condition or self.condition
+        ask = condition == conditions.ASK
         self.finish = self._real_finish(card_id)
-        scan = add_scan(self.connection, card_id, self.finish, self.game)
+        scan = add_scan(self.connection, card_id, self.finish, self.game, condition)
         self.history.append((scan, self.details[card_id]))
         # A card the user picked is certain; send it alone at full score.
-        inventory_sync.enqueue(self.connection, scan, sent_candidates or [(card_id, 1.0)])
+        inventory_sync.enqueue(self.connection, scan, sent_candidates or [(card_id, 1.0)],
+                               condition=None if ask else condition, held=ask)
         self.hold_scan = scan if hold_present else None
         self._clear_confirmation()
         card = self.details[card_id]
-        name = card["name"] if len(card["name"]) <= 36 else card["name"][:33] + "..."  # keeps the rest in view
-        self.status = (
-            f"Added: {name} {card['set_code'].upper()} "
-            f"#{card['collector_number']} ({finish_label(self.finish)})"
-        )
+        self.status = f"Added: {described(card, self.finish, '' if ask else condition)}"
         self.flash_until = time.monotonic() + config.CONFIRMATION_FLASH_SECONDS
         print(self.status, flush=True)
+        if ask:
+            self._ask_condition()
         if not hold_present:
             self.finish = self.foil_mode
 
@@ -239,8 +304,8 @@ class ScanWorkflow:
 
     def add_copy(self):
         """A: the same card once more, for a playset, with the finish of the last scan. Undo takes it back."""
-        if self.pending:
-            self.status = "Choose or skip the current match first"
+        if self.busy:
+            self.status = "Answer the open question first"
             return False
         if not self.history:
             self.status = "Scan a card first, then A adds one more copy of it"
@@ -251,13 +316,18 @@ class ScanWorkflow:
             return False
         waiting, self.finish = self.finish, last.finish
         self.details[last.scryfall_id] = card
-        self._log(last.scryfall_id, hold_present=True)
+        # The next copy can be in another shape: it is asked too when every card is.
+        before = scan_condition(self.connection, last)
+        same = before if before in conditions.CODES else None
+        self._log(last.scryfall_id, hold_present=True,
+                  condition=None if self.condition == conditions.ASK else same)
         copies = 0
         for scan, _ in reversed(self.history):
             if (scan.scryfall_id, scan.finish) != (last.scryfall_id, last.finish):
                 break
             copies += 1
-        self.status += f" - {copies} in a row"
+        if not self.asking:
+            self.status += f" - {copies} in a row"
         self.finish = waiting
         return True
 
@@ -273,6 +343,7 @@ class ScanWorkflow:
             print(self.status, flush=True)
             return
         self.history.pop()
+        self.asking = False
         if self.hold_scan == scan:
             self.hold_scan = None
         self.status = f"Undone: {card['name']} ({finish_label(scan.finish)})"
